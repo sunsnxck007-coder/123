@@ -4212,6 +4212,10 @@ end
 
 local lastSetTeamAt = 0
 
+local lastEquippedTeamIds = {}
+
+local lastEquippedTeamAt = 0
+
 -- Shared throttle: the server drops SetTeam calls less than ~0.5s apart with
 -- "Slow down!", and two engines (or a manual click) used to hit it together.
 local function SetTeam(ids)
@@ -4238,7 +4242,17 @@ local function SetTeam(ids)
 
         lastRes = res
 
-        if ok and type(res) == "table" and res.Success then
+        if ok and ((type(res) == "table" and res.Success) or res == true) then
+
+            lastEquippedTeamIds = {}
+
+            for _, id in ipairs(ids) do
+
+                table.insert(lastEquippedTeamIds, id)
+
+            end
+
+            lastEquippedTeamAt = os.clock()
 
             return true, res
 
@@ -4261,12 +4275,28 @@ local function SetTeam(ids)
 
 end
 
-local function EquipBestTeam()
+local function IsSameTeamIds(a, b)
+
+    if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+
+    for i = 1, #a do
+
+        if a[i] ~= b[i] then return false end
+
+    end
+
+    return true
+
+end
+
+local function GetBestUnitsWithRetry(targetCount)
+
+    targetCount = targetCount or (TowerConfig and TowerConfig.TeamSize) or 4
 
     -- One odd inventory entry used to take the whole pick down with it.
     local function safeBestUnits()
 
-        local ok, ids = pcall(GetBestUnits)
+        local ok, ids = pcall(GetBestUnits, targetCount)
 
         if ok and type(ids) == "table" then return ids end
 
@@ -4277,7 +4307,9 @@ local function EquipBestTeam()
     local topIds = safeBestUnits()
 
     -- Inventory can still be replicating right after a join or respawn.
-    if #topIds == 0 then
+    for _ = 1, 3 do
+
+        if #topIds >= targetCount then break end
 
         task.wait(0.4)
 
@@ -4285,9 +4317,52 @@ local function EquipBestTeam()
 
     end
 
-    if #topIds == 0 then return false end
+    return topIds
 
-    return (SetTeam(topIds))
+end
+
+local function EquipBestTeam()
+
+    local targetCount = (TowerConfig and TowerConfig.TeamSize) or 4
+
+    local topIds = GetBestUnitsWithRetry(targetCount)
+
+    if #topIds == 0 then return false, 0, topIds end
+
+    local ok = SetTeam(topIds)
+
+    return ok, #topIds, topIds
+
+end
+
+-- Check first that all 4 units are equipped; if not, equip best 4 before allowing dungeon entry.
+local function EnsureBestTeamReady()
+
+    local targetCount = (TowerConfig and TowerConfig.TeamSize) or 4
+
+    local topIds = GetBestUnitsWithRetry(targetCount)
+
+    if #topIds < targetCount then
+
+        return false, #topIds, topIds
+
+    end
+
+    if #lastEquippedTeamIds >= targetCount and (os.clock() - lastEquippedTeamAt) < 10 and IsSameTeamIds(lastEquippedTeamIds, topIds) then
+
+        return true, #lastEquippedTeamIds, topIds
+
+    end
+
+    local ok = SetTeam(topIds)
+
+    if not ok then
+
+        return false, 0, topIds
+
+    end
+
+    return true, #topIds, topIds
 
 end
 
@@ -4677,7 +4752,15 @@ local function StepAutoDoubleDungeon()
 
     if Config.AutoEquipBestTeam then
 
-        EquipBestTeam()
+        local teamReady, teamCount = EnsureBestTeamReady()
+
+        if not teamReady then
+
+            DungeonEngineStatus = string.format("ทีมยังไม่ครบ 4 ตัว (%d/4) — รอใส่ให้ครบก่อนลงดันเจี้ยน...", tonumber(teamCount) or 0)
+
+            return
+
+        end
 
         task.wait(0.2)
 
@@ -6806,7 +6889,27 @@ DungeonTab:Button({
 
             if Config.AutoEquipBestTeam then
 
-                EquipBestTeam()
+                local teamReady, teamCount = EnsureBestTeamReady()
+
+                if not teamReady then
+
+                    if WindUI and WindUI.Notify then
+
+                        WindUI:Notify({
+
+                            Title = "ทีมยังไม่ครบ 4 ตัว",
+
+                            Content = string.format("ใส่ตัวละครได้ %d/4 ตัว — ต้องใส่ครบ 4 ตัวก่อนลง Double Dugeons", tonumber(teamCount) or 0),
+
+                            Duration = 4
+
+                        })
+
+                    end
+
+                    return
+
+                end
 
                 task.wait(0.2)
 
@@ -7684,21 +7787,32 @@ local function ICStartRun()
         task.wait(0.4)
     end
 
-    if Config.AutoEquipBestTeam and EquipBestTeam then
-        pcall(EquipBestTeam)
+    local ids = nil
+    local teamOk = false
+
+    if Config.AutoEquipBestTeam and EnsureBestTeamReady then
+        local okReady, countOrErr, readyIds = EnsureBestTeamReady()
+        if not okReady then
+            return false, string.format("ทีมยังไม่ครบ 4 ตัว (%d/4) — ใส่ให้ครบ 4 ตัวก่อนลงปราสาท", tonumber(countOrErr) or 0)
+        end
+        ids = readyIds
+        teamOk = true
         task.wait(0.2)
     end
+
     if Config.AutoEquipBestGear and EquipBestGear then
         pcall(EquipBestGear)
         task.wait(0.15)
     end
 
-    local ids = ICGetTeamIds()
-    if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
+    if not ids then
+        ids = ICGetTeamIds()
+        if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
 
-    -- Path 1 — party flow. Order matters: SetTeam -> Open -> Start (verified live).
-    local okTeam, teamResult = SetTeam(ids)
-    local teamOk = okTeam and not (type(teamResult) == "table" and teamResult.Success == false)
+        -- Path 1 — party flow. Order matters: SetTeam -> Open -> Start (verified live).
+        local okTeam, teamResult = SetTeam(ids)
+        teamOk = okTeam and not (type(teamResult) == "table" and teamResult.Success == false)
+    end
     if teamOk then
         task.wait(0.6)
 
