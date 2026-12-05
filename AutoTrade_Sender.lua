@@ -50,8 +50,10 @@ local Config = {
     -- true = เริ่มส่งของทันทีที่รัน | false = กดสวิตช์ใน UI เอง
     Enabled = false,
 
-    -- ส่งอะไร: "All" = ทุกอย่าง | Units | Packs | Items | Gears | Coaches | Mounts
-    Category = "All",
+    -- ส่งอะไร: ใส่ได้ทั้งหมวดเดียว และหลายหมวดพร้อมกัน
+    -- ตัวอย่าง: Category = "All"   |   Category = { "Items", "Gears", "Mounts", "Pets" }
+    -- หมวดที่มี: Units | Packs | Items | Gears | Coaches | Mounts | Pets
+    Category = { "Items", "Gears", "Mounts", "Pets" },
 
     -- จำนวนสูงสุดต่อรอบเทรด (1-25)
     MaxPerTrade = 25,
@@ -68,7 +70,7 @@ local Config = {
 
 -- ปรับค่าให้ปลอดภัย ไม่ต้องกลัวใส่ผิด
 Config.MaxPerTrade = math.clamp(math.floor(tonumber(Config.MaxPerTrade) or 25), 1, math.min(25, TradeConfig.MaxItems or 25))
-Config.Category = tostring(Config.Category or "All")
+Config.Category = (type(Config.Category) == "table" or type(Config.Category) == "string") and Config.Category or "All"
 Config.NameFilter = tostring(Config.NameFilter or "")
 Config.RarityFilter = tostring(Config.RarityFilter or "All")
 Config.RequestInterval = math.max(tonumber(Config.RequestInterval) or 1.5, 0.5)
@@ -702,6 +704,57 @@ local function GetItemDisplayName(item)
     return tostring(item.CharacterName or item.PackName or item.Name or item.CosmeticId or item.Id or "")
 end
 
+-- หมวดหมู่: รองรับทั้ง string เดียว และ list หลายหมวดพร้อมกัน
+local function BuildCategorySet(filter)
+    local set = {}
+
+    local function add(value)
+        local key = string.lower(tostring(value or "")):gsub("^%s+", ""):gsub("%s+$", "")
+        if key ~= "" then
+            set[key] = true
+        end
+    end
+
+    if type(filter) == "table" then
+        for _, value in ipairs(filter) do
+            add(value)
+        end
+    else
+        add(filter)
+    end
+
+    if next(set) == nil then
+        set.all = true
+    end
+    return set
+end
+
+-- เทียบชื่อหมวดแบบใจดี: "Mount" ตรงกับ "Mounts", "Item" ตรงกับ "Items"
+local function CategoryMatches(category, set)
+    if set.all then
+        return true
+    end
+
+    local name = string.lower(tostring(category or ""))
+    if name == "" then
+        return false
+    end
+    if set[name] then
+        return true
+    end
+
+    for key in pairs(set) do
+        local singular = key:gsub("s$", "")
+        if name == key or name:sub(1, #key) == key then
+            return true
+        end
+        if singular ~= "" and (name == singular or name:sub(1, #singular) == singular) then
+            return true
+        end
+    end
+    return false
+end
+
 local function GetMatchingBackpackIds(limit)
     local inv = PlayerData and PlayerData.Get and PlayerData.Get("Inventory")
     local backpack = inv and inv.Packs and inv.Packs.Backpack
@@ -709,7 +762,7 @@ local function GetMatchingBackpackIds(limit)
         return {}, 0
     end
 
-    local catFilter = Config.Category or "All"
+    local categorySet = BuildCategorySet(Config.Category)
     local nameFilter = string.lower(tostring(Config.NameFilter or ""):gsub("^%s+", ""):gsub("%s+$", ""))
     local rarityFilter = string.lower(tostring(Config.RarityFilter or "All"):gsub("^%s+", ""):gsub("%s+$", ""))
 
@@ -719,7 +772,7 @@ local function GetMatchingBackpackIds(limit)
             local locked = item.Locked == true
             if not (Config.SkipLocked and locked) then
                 local cat = GetItemCategory(item)
-                local catOk = (catFilter == "All") or (string.lower(cat) == string.lower(catFilter))
+                local catOk = CategoryMatches(cat, categorySet)
                 local rarityOk = (rarityFilter == "all") or (string.lower(tostring(item.Rarity or "")) == rarityFilter)
                 local nameOk = true
                 if nameFilter ~= "" then
@@ -1015,13 +1068,67 @@ MainTab:Toggle({
     end,
 })
 
+-- preset หมวดหมู่สำหรับ dropdown
+local CategoryPresets = {
+    { Label = "All", Value = "All" },
+    { Label = "Units", Value = { "Units" } },
+    { Label = "Packs", Value = { "Packs" } },
+    { Label = "Items", Value = { "Items" } },
+    { Label = "Gears", Value = { "Gears" } },
+    { Label = "Pet/Mount", Value = { "Mounts", "Pets" } },
+    { Label = "Items + Gears + Pet", Value = { "Items", "Gears", "Mounts", "Pets" } },
+    { Label = "Coaches", Value = { "Coaches" } },
+    { Label = "Custom", Value = nil },
+}
+
+local function JoinCategories(list)
+    local parts = {}
+    for _, value in ipairs(list) do
+        parts[#parts + 1] = string.lower(tostring(value))
+    end
+    table.sort(parts)
+    return table.concat(parts, ",")
+end
+
+local function CurrentCategoryLabel()
+    local current = Config.Category
+    if type(current) == "string" then
+        for _, preset in ipairs(CategoryPresets) do
+            if preset.Value == current then
+                return preset.Label
+            end
+        end
+        return "Custom"
+    end
+    if type(current) == "table" then
+        local key = JoinCategories(current)
+        for _, preset in ipairs(CategoryPresets) do
+            if type(preset.Value) == "table" and JoinCategories(preset.Value) == key then
+                return preset.Label
+            end
+        end
+    end
+    return "Custom"
+end
+
+local CategoryPresetLabels = {}
+for _, preset in ipairs(CategoryPresets) do
+    CategoryPresetLabels[#CategoryPresetLabels + 1] = preset.Label
+end
+
 MainTab:Dropdown({
     Title = "หมวดหมู่ของที่จะส่ง (Category)",
-    Values = { "All", "Units", "Packs", "Items", "Gears", "Coaches", "Mounts" },
-    Value = Config.Category,
-    Callback = function(val)
-        Config.Category = val or "All"
-        UpdateStatusUI()
+    Desc = "เลือกชุดสำเร็จรูป หรือแก้เองที่ Config.Category",
+    Values = CategoryPresetLabels,
+    Value = CurrentCategoryLabel(),
+    Callback = function(label)
+        for _, preset in ipairs(CategoryPresets) do
+            if preset.Label == label and preset.Value ~= nil then
+                Config.Category = preset.Value
+                UpdateStatusUI()
+                return
+            end
+        end
     end,
 })
 
