@@ -49,7 +49,7 @@ end)
 -- ============================================================================
 local Config = {
     -- Username ของคนรับ (ต้องอยู่ในเซิร์ฟเวอร์เดียวกัน)
-    TargetReceiver = "Sahebtweet27589",
+    TargetReceiver = "ployha182",
 
     -- true = เริ่มส่งทันทีที่รัน | false = รอเปิดจากคอนโซล
     Enabled = true,
