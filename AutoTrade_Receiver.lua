@@ -54,20 +54,68 @@ local Config = {
     RejectOtherSenders = true,      -- ปฏิเสธคำขอจากคนที่ไม่ใช่ TargetSender
 }
 
--- ค่าที่วางไว้ล่วงหน้า (getgenv().AutoTradeConfigOverrides) ทับของในตารางนี้
--- ใช้ครั้งเดียวแล้วล้างทิ้ง กันค่าเก่าค้างมาทับรอบใหม่
-local configSource = "Config ในไฟล์"
-do
-    local overrides = getgenv().AutoTradeConfigOverrides
-    if type(overrides) == "table" then
-        configSource = "AutoTradeConfigOverrides"
-        for key, value in pairs(overrides) do
-            if Config[key] ~= nil then
-                Config[key] = value
-            end
-        end
-        getgenv().AutoTradeConfigOverrides = nil
+-- ============================================================================
+-- รวมค่าที่ "ผู้ใช้ตั้ง" ทับค่าเริ่มต้นในไฟล์ (ของที่ตั้งไว้ชนะ default เสมอ)
+-- ลำดับความสำคัญ: ไฟล์ที่บันทึกไว้ > ค่าที่ตั้งก่อนรัน > overrides > default ในไฟล์
+-- ============================================================================
+local CONFIG_FILE = "AutoTrade_Receiver_Config.json"
+local configSource = "ค่าเริ่มต้นในไฟล์"
+
+local function MergeConfig(target, source)
+    if type(source) ~= "table" then
+        return false
     end
+    local changed = false
+    for key, value in pairs(source) do
+        if key ~= "__fromScript" and target[key] ~= nil then
+            target[key] = value
+            changed = true
+        end
+    end
+    return changed
+end
+
+local function ReadSavedConfig()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return nil
+    end
+    local ok, raw = pcall(function()
+        if not isfile(CONFIG_FILE) then
+            return nil
+        end
+        return readfile(CONFIG_FILE)
+    end)
+    if not ok or type(raw) ~= "string" or raw == "" then
+        return nil
+    end
+    local decodeOk, data = pcall(function()
+        return game:GetService("HttpService"):JSONDecode(raw)
+    end)
+    if decodeOk and type(data) == "table" then
+        return data
+    end
+    return nil
+end
+
+local savedConfig = ReadSavedConfig()
+if savedConfig and MergeConfig(Config, savedConfig) then
+    configSource = "ไฟล์ที่บันทึกไว้ (" .. CONFIG_FILE .. ")"
+end
+
+-- ค่าที่ผู้ใช้วางไว้ก่อนรัน (getgenv().AutoTradeConfig = {...}) ชนะ default
+local liveConfig = getgenv().AutoTradeConfig
+if type(liveConfig) == "table" and liveConfig ~= Config and not liveConfig.__fromScript then
+    if MergeConfig(Config, liveConfig) then
+        configSource = "AutoTradeConfig ที่ตั้งไว้ก่อนรัน"
+    end
+end
+
+local overrides = getgenv().AutoTradeConfigOverrides
+if type(overrides) == "table" then
+    if MergeConfig(Config, overrides) then
+        configSource = "AutoTradeConfigOverrides"
+    end
+    getgenv().AutoTradeConfigOverrides = nil
 end
 
 Config.TargetSender = tostring(Config.TargetSender or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -76,13 +124,53 @@ Config.WaitForSenderReady = Config.WaitForSenderReady ~= false
 Config.RequireItemsFromSender = Config.RequireItemsFromSender == true
 Config.AutoAcceptConfirm = Config.AutoAcceptConfirm ~= false
 Config.RejectOtherSenders = Config.RejectOtherSenders == true
+Config.__fromScript = true
 
 getgenv().AutoTradeConfig = Config
 
--- จำกัดคนส่งสด ๆ: getgenv().AutoTradeSetSender("ชื่อคนส่ง")  ("" = รับทุกคน)
+-- บันทึกค่าปัจจุบันลงไฟล์ (รอบหน้าจะใช้ค่านี้ ไม่ใช่ default ในสคริปต์)
+getgenv().AutoTradeSaveConfig = function()
+    if type(writefile) ~= "function" then
+        warn("[Receiver] executor นี้ไม่มี writefile — บันทึกไม่ได้")
+        return false
+    end
+    local payload = {}
+    for key, value in pairs(Config) do
+        if key ~= "__fromScript" then
+            payload[key] = value
+        end
+    end
+    local ok, encoded = pcall(function()
+        return game:GetService("HttpService"):JSONEncode(payload)
+    end)
+    if not ok then
+        warn("[Receiver] แปลงค่าเป็น JSON ไม่ได้: " .. tostring(encoded))
+        return false
+    end
+    local writeOk, writeErr = pcall(writefile, CONFIG_FILE, encoded)
+    if not writeOk then
+        warn("[Receiver] เขียนไฟล์ไม่สำเร็จ: " .. tostring(writeErr))
+        return false
+    end
+    print("[Receiver] บันทึกคอนฟิกแล้ว: " .. CONFIG_FILE)
+    return true
+end
+
+-- จำกัดคนส่งสด ๆ (ไม่บันทึกอัตโนมัติ — เรียก AutoTradeSaveConfig ถ้าอยากเก็บ)
 getgenv().AutoTradeSetSender = function(name)
     Config.TargetSender = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
     print("[Receiver] รับจาก: " .. (Config.TargetSender ~= "" and Config.TargetSender or "ทุกคน"))
+    print("[Receiver] เก็บถาวรด้วย: getgenv().AutoTradeSaveConfig()")
+end
+
+-- ล้างค่าที่บันทึกไว้ กลับไปใช้ค่าจากไฟล์
+getgenv().AutoTradeResetConfig = function()
+    if type(delfile) == "function" then
+        pcall(delfile, CONFIG_FILE)
+    end
+    getgenv().AutoTradeConfig = nil
+    getgenv().AutoTradeConfigOverrides = nil
+    print("[Receiver] ล้างคอนฟิกที่บันทึกไว้แล้ว — รันสคริปต์ใหม่เพื่อใช้ค่าจากไฟล์")
 end
 
 local State = {
