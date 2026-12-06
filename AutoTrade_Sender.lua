@@ -844,6 +844,43 @@ local function UpdateStatusUI(text)
     end)
 end
 
+-- ---------------------------------------------------------------------------
+-- DEBUG: เรียกในคอนโซลเพื่อดูว่ากระเป๋ามีหมวดอะไรบ้าง และกรองแล้วเหลือกี่ชิ้น
+--   getgenv().AutoTradeDebug()
+-- ---------------------------------------------------------------------------
+getgenv().AutoTradeDebug = function()
+    local inv = PlayerData and PlayerData.Get and PlayerData.Get("Inventory")
+    local backpack = inv and inv.Packs and inv.Packs.Backpack
+    if type(backpack) ~= "table" then
+        print("[AutoTrade] ยังอ่านกระเป๋าไม่ได้ (รอโหลดสักครู่แล้วลองใหม่)")
+        return
+    end
+
+    local counts, total = {}, 0
+    for _, item in pairs(backpack) do
+        if type(item) == "table" and type(item.Id) == "string" then
+            total = total + 1
+            local cat = GetItemCategory(item)
+            counts[cat] = (counts[cat] or 0) + 1
+        end
+    end
+
+    print(string.format("[AutoTrade] ในกระเป๋าทั้งหมด %d ชิ้น", total))
+    local names = {}
+    for cat in pairs(counts) do
+        names[#names + 1] = cat
+    end
+    table.sort(names)
+    for _, cat in ipairs(names) do
+        print(string.format("  %-14s %d ชิ้น", tostring(cat), counts[cat]))
+    end
+
+    local batch, matched = GetMatchingBackpackIds(Config.MaxPerTrade)
+    local shown = type(Config.Category) == "table" and table.concat(Config.Category, ", ") or tostring(Config.Category)
+    print(string.format("[AutoTrade] ตัวกรองปัจจุบัน: %s", shown))
+    print(string.format("[AutoTrade] ตรงเงื่อนไข: %d ชิ้น (รอบนี้จะส่ง %d)", matched, #batch))
+end
+
 local function SafeTradeInvoke(action, arg)
     local ok, res = pcall(function()
         if arg ~= nil then
@@ -1212,3 +1249,19 @@ getgenv()._AutoTradeSenderCleanup = function()
 end
 
 UpdateStatusUI("พร้อมใช้งาน (เลือกผู้รับแล้วเปิดสวิตช์)")
+
+-- สรุปค่าที่โหลดมา: เห็นทันทีว่าทำไมไม่ยิงเทรด
+do
+    local shownCategory = type(Config.Category) == "table" and table.concat(Config.Category, ", ") or tostring(Config.Category)
+    print(string.format("[AutoTrade][SENDER] หมวด: %s | ผู้รับ: %s | เริ่มอัตโนมัติ: %s",
+        shownCategory,
+        Config.TargetReceiver ~= "" and Config.TargetReceiver or "-",
+        tostring(Config.Enabled)))
+
+    if Config.Enabled and tostring(Config.TargetReceiver or "") == "" then
+        warn("[AutoTrade] Enabled = true แต่ยังไม่ได้ใส่ TargetReceiver")
+    end
+    if type(Config.Category) ~= "table" and type(Config.Category) ~= "string" then
+        warn("[AutoTrade] Config.Category ผิดชนิด ใช้ \"All\" แทน")
+    end
+end
