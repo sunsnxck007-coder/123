@@ -8910,6 +8910,7 @@ local UTIL = {
         attempts = 0,
         lastTry = 0,
         savedAt = os.clock(),
+        jobDead = false,
     },
 }
 
@@ -8917,6 +8918,70 @@ UTIL.SaveSession = function()
     UTIL.Rejoin.placeId = game.PlaceId
     UTIL.Rejoin.jobId = game.JobId
     UTIL.Rejoin.savedAt = os.clock()
+    UTIL.Rejoin.jobDead = false
+end
+
+-- Executor probe: Arceus X / Arceus X Neo, Delta, Codex, Fluxus, ...
+UTIL.Executor = function()
+    if UTIL.executorName ~= nil then return UTIL.executorName end
+
+    local name = "Unknown"
+    local ok, value = pcall(function()
+        return identifyexecutor and identifyexecutor() or nil
+    end)
+    if ok and type(value) == "string" and value ~= "" then
+        name = value
+    else
+        local ok2, value2 = pcall(function()
+            return getexecutorname and getexecutorname() or nil
+        end)
+        if ok2 and type(value2) == "string" and value2 ~= "" then name = value2 end
+    end
+
+    UTIL.executorName = name
+    return name
+end
+
+-- Re-execution bootstrap after a reconnect.
+-- queue_on_teleport covers Delta / Codex / most Neo builds; Arceus X often lacks a
+-- working queue, so the same loader is written to its autoexec folder as a fallback.
+UTIL.InstallBootstrap = function(url)
+    if type(url) ~= "string" or url == "" then
+        UTIL.bootstrap = "ไม่ได้ตั้ง URL"
+        return UTIL.bootstrap
+    end
+
+    local source = string.format([[loadstring(game:HttpGet(%q))()]], url)
+
+    if type(queue_on_teleport) == "function" then
+        local ok = pcall(queue_on_teleport, source)
+        if ok then
+            UTIL.bootstrap = "queue_on_teleport"
+            return UTIL.bootstrap
+        end
+    end
+
+    if type(writefile) == "function" then
+        if type(makefolder) == "function" then
+            pcall(makefolder, "autoexec")
+        end
+        for _, pathName in ipairs({ "autoexec/hub_bootstrap.lua", "hub_bootstrap.lua" }) do
+            local ok = pcall(writefile, pathName, source)
+            if ok then
+                UTIL.bootstrap = "autoexec: " .. pathName
+                return UTIL.bootstrap
+            end
+        end
+    end
+
+    UTIL.bootstrap = "executor นี้ไม่รองรับ"
+    return UTIL.bootstrap
+end
+
+UTIL.CanQueue = function()
+    if type(queue_on_teleport) == "function" then return "queue_on_teleport" end
+    if type(writefile) == "function" then return "autoexec file" end
+    return "ไม่มี"
 end
 
 UTIL.TryRejoin = function(reason, force)
@@ -8935,18 +9000,15 @@ UTIL.TryRejoin = function(reason, force)
     UTIL.Rejoin.lastTry = now
     UTIL.Rejoin.attempts = UTIL.Rejoin.attempts + 1
 
-    -- Re-run the hub after the teleport when a loader URL is configured.
-    local url = Config.RejoinScriptUrl
-    if type(queue_on_teleport) == "function" and type(url) == "string" and url ~= "" then
-        pcall(queue_on_teleport, string.format([[loadstring(game:HttpGet(%q))()]], url))
-    end
+    -- Re-run the hub after the teleport: queue_on_teleport first, Arceus X autoexec fallback.
+    local bootstrap = UTIL.InstallBootstrap(Config.RejoinScriptUrl)
 
     local placeId = UTIL.Rejoin.placeId or game.PlaceId
     local jobId = UTIL.Rejoin.jobId
 
     local ok = pcall(function()
         local teleport = game:GetService("TeleportService")
-        if type(jobId) == "string" and #jobId > 0 and placeId then
+        if type(jobId) == "string" and #jobId > 0 and placeId and not UTIL.Rejoin.jobDead then
             teleport:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
         else
             teleport:Teleport(placeId, LocalPlayer)
@@ -8954,11 +9016,12 @@ UTIL.TryRejoin = function(reason, force)
     end)
 
     UTIL.RejoinStatus = string.format(
-        "%s (%s) — ครั้งที่ %d/%d",
+        "%s (%s) — ครั้งที่ %d/%d • bootstrap: %s",
         ok and "กำลังเชื่อมต่อใหม่" or "ส่งคำสั่งไม่สำเร็จ",
         tostring(reason),
         UTIL.Rejoin.attempts,
-        maxAttempts
+        maxAttempts,
+        tostring(bootstrap)
     )
 
     return ok
@@ -9002,8 +9065,15 @@ task.spawn(function()
 end)
 
 pcall(function()
-    game:GetService("TeleportService").TeleportInitFailed:Connect(function(_, _, message)
+    game:GetService("TeleportService").TeleportInitFailed:Connect(function(_, result, message)
         UTIL.RejoinStatus = "Teleport ล้มเหลว: " .. tostring(message)
+
+        -- A dead job cannot be resumed: fall back to a fresh server in the same place.
+        local resultName = tostring(result)
+        if resultName ~= "Success" and resultName ~= "TeleportInProgress" then
+            UTIL.Rejoin.jobDead = true
+        end
+
         if Config.AutoRejoin then
             task.delay(3, function()
                 pcall(UTIL.TryRejoin, "TeleportInitFailed")
@@ -9066,10 +9136,12 @@ task.spawn(function()
                     tonumber(Config.RejoinMaxAttempts) or 5
                 ))
                 UTIL.RejoinLabel:SetDesc(string.format(
-                    "สถานะ: %s\nPlace %s • Job %s",
+                    "สถานะ: %s\nPlace %s • Job %s\nExecutor: %s • รีรันอัตโนมัติ: %s",
                     tostring(UTIL.RejoinStatus),
                     tostring(UTIL.Rejoin.placeId),
-                    tostring(UTIL.Rejoin.jobId):sub(1, 8)
+                    tostring(UTIL.Rejoin.jobId):sub(1, 8),
+                    UTIL.Executor(),
+                    UTIL.CanQueue()
                 ))
             end
 
@@ -9123,14 +9195,35 @@ UTIL.Tab:Input({
 })
 
 UTIL.Tab:Input({
-    Title = "Script URL (สำหรับ queue_on_teleport)",
-    Desc = "ใส่ raw URL ของสคริปต์ เพื่อให้รัน hub ซ้ำอัตโนมัติหลังเชื่อมต่อใหม่ (เว้นว่างได้)",
+    Title = "Script URL (loader สำหรับ rejoin)",
+    Desc = "raw URL ของสคริปต์ — ใช้ทั้ง queue_on_teleport และ autoexec fallback ของ Arceus X (เว้นว่างได้)",
     Value = tostring(Config.RejoinScriptUrl or ""),
     Placeholder = "https://.../hub.lua",
     Callback = function(value)
         if type(value) ~= "string" then return end
         Config.RejoinScriptUrl = value
         SaveConfig()
+
+        if value ~= "" then
+            local method = UTIL.InstallBootstrap(value)
+            UTIL.RejoinStatus = "ติดตั้ง bootstrap: " .. tostring(method)
+        end
+    end,
+})
+
+UTIL.Tab:Button({
+    Title = "ติดตั้ง Bootstrap Rejoin (Arceus X / Delta)",
+    Desc = "เขียน loader ลง queue_on_teleport หรือ autoexec/hub_bootstrap.lua ให้รัน hub ซ้ำหลังเชื่อมต่อใหม่",
+    Callback = function()
+        local method = UTIL.InstallBootstrap(Config.RejoinScriptUrl)
+        UTIL.RejoinStatus = "bootstrap: " .. tostring(method)
+        if WindUI and WindUI.Notify then
+            WindUI:Notify({
+                Title = method == "executor นี้ไม่รองรับ" and "ติดตั้งไม่สำเร็จ" or "ติดตั้ง Bootstrap แล้ว",
+                Content = tostring(method),
+                Duration = 4,
+            })
+        end
     end,
 })
 
