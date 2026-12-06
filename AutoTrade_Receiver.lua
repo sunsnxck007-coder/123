@@ -55,14 +55,18 @@ local Config = {
 }
 
 -- ค่าที่วางไว้ล่วงหน้า (getgenv().AutoTradeConfigOverrides) ทับของในตารางนี้
+-- ใช้ครั้งเดียวแล้วล้างทิ้ง กันค่าเก่าค้างมาทับรอบใหม่
+local configSource = "Config ในไฟล์"
 do
     local overrides = getgenv().AutoTradeConfigOverrides
     if type(overrides) == "table" then
+        configSource = "AutoTradeConfigOverrides"
         for key, value in pairs(overrides) do
             if Config[key] ~= nil then
                 Config[key] = value
             end
         end
+        getgenv().AutoTradeConfigOverrides = nil
     end
 end
 
@@ -74,6 +78,12 @@ Config.AutoAcceptConfirm = Config.AutoAcceptConfirm ~= false
 Config.RejectOtherSenders = Config.RejectOtherSenders == true
 
 getgenv().AutoTradeConfig = Config
+
+-- จำกัดคนส่งสด ๆ: getgenv().AutoTradeSetSender("ชื่อคนส่ง")  ("" = รับทุกคน)
+getgenv().AutoTradeSetSender = function(name)
+    Config.TargetSender = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    print("[Receiver] รับจาก: " .. (Config.TargetSender ~= "" and Config.TargetSender or "ทุกคน"))
+end
 
 local State = {
     InTrade = false,
@@ -294,8 +304,9 @@ end
 -- ============================================================================
 do
     print("========================================")
-    print("[Receiver] Auto Trade RECEIVER พร้อมทำงาน")
+    print("[Receiver] Auto Trade RECEIVER พร้อมทำงาน — build: no-ui v3")
     print("[Receiver] รับจาก     : " .. (Config.TargetSender ~= "" and Config.TargetSender or "ทุกคน"))
+    print("[Receiver] ที่มาค่า    : " .. configSource)
     print("[Receiver] รอ sender Ready: " .. tostring(Config.WaitForSenderReady))
     print("[Receiver] Auto Accept : " .. tostring(Config.AutoAcceptConfirm))
     print("[Receiver] เริ่มอัตโนมัติ: " .. tostring(Config.Enabled))
