@@ -49,7 +49,7 @@ end)
 -- ============================================================================
 local Config = {
     -- Username ของคนรับ (ต้องอยู่ในเซิร์ฟเวอร์เดียวกัน)
-    TargetReceiver = "ployha182",
+    TargetReceiver = "Sahebtweet27589",
 
     -- true = เริ่มส่งทันทีที่รัน | false = รอเปิดจากคอนโซล
     Enabled = true,
@@ -71,14 +71,18 @@ local Config = {
 }
 
 -- ค่าที่วางไว้ล่วงหน้า (getgenv().AutoTradeConfigOverrides) ทับของในตารางนี้
+-- ใช้ครั้งเดียวแล้วล้างทิ้ง กันค่าเก่าค้างมาทับรอบใหม่
+local configSource = "Config ในไฟล์"
 do
     local overrides = getgenv().AutoTradeConfigOverrides
     if type(overrides) == "table" then
+        configSource = "AutoTradeConfigOverrides"
         for key, value in pairs(overrides) do
             if Config[key] ~= nil or key == "Category" then
                 Config[key] = value
             end
         end
+        getgenv().AutoTradeConfigOverrides = nil
     end
 end
 
@@ -100,6 +104,12 @@ Config.TargetReceiver = tostring(Config.TargetReceiver or "")
 Config.Enabled = Config.Enabled == true
 
 getgenv().AutoTradeConfig = Config
+
+-- เปลี่ยนชื่อเป้าหมายสด ๆ: getgenv().AutoTradeSetTarget("ชื่อใหม่")
+getgenv().AutoTradeSetTarget = function(name)
+    Config.TargetReceiver = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    print("[Sender] เปลี่ยนผู้รับเป็น: " .. (Config.TargetReceiver ~= "" and Config.TargetReceiver or "(ว่าง)"))
+end
 
 local State = {
     Running = true,
@@ -443,7 +453,15 @@ task.spawn(function()
             else
                 local targetPlayer = FindTargetPlayer()
                 if not targetPlayer then
-                    Log("ไม่พบผู้รับในเซิร์ฟเวอร์ (" .. tostring(Config.TargetReceiver) .. ")")
+                    local names = {}
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        if plr ~= LocalPlayer then
+                            names[#names + 1] = plr.Name
+                        end
+                    end
+                    Log(string.format("ไม่พบผู้รับ '%s' — ในเซิร์ฟเวอร์มี: %s",
+                        tostring(Config.TargetReceiver),
+                        #names > 0 and table.concat(names, ", ") or "ไม่มีคนอื่นเลย"))
                 else
                     local cooldown = math.max(Config.RequestInterval or 1.5, TradeConfig.RequestCooldownSeconds or 0)
                     if os.clock() - State.LastRequestAt >= cooldown then
@@ -484,8 +502,9 @@ end
 do
     local shownCategory = type(Config.Category) == "table" and table.concat(Config.Category, ", ") or tostring(Config.Category)
     print("========================================")
-    print("[Sender] Auto Trade SENDER พร้อมทำงาน")
+    print("[Sender] Auto Trade SENDER พร้อมทำงาน — build: no-ui v3")
     print("[Sender] ผู้รับ      : " .. (Config.TargetReceiver ~= "" and Config.TargetReceiver or "(ยังไม่ได้ใส่)"))
+    print("[Sender] ที่มาค่า    : " .. configSource)
     print("[Sender] หมวดที่ส่ง  : " .. shownCategory)
     print("[Sender] ต่อรอบ     : " .. tostring(Config.MaxPerTrade) .. " ชิ้น")
     print("[Sender] เริ่มอัตโนมัติ: " .. tostring(Config.Enabled))
