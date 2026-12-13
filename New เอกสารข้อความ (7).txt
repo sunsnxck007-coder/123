@@ -356,26 +356,6 @@ end)
 
 
 
-local ItemConfig = nil
-
-pcall(function()
-
-    ItemConfig = require(ReplicatedStorage.Shared.Configs.ItemConfig)
-
-end)
-
-
-
-local CosmeticUtil = nil
-
-pcall(function()
-
-    CosmeticUtil = require(ReplicatedStorage.Shared.Utilities.CosmeticUtil)
-
-end)
-
-
-
 -- ============================================================================
 
 -- 2. LOAD WINDUI
@@ -788,7 +768,27 @@ getgenv().AnimePackFarmConfig = getgenv().AnimePackFarmConfig or {
 
     RejoinScriptUrl = "",
 
-    AutoRedeemCodes = true
+    AutoRedeemCodes = true,
+
+    -- Boost FPS / Potato Mode
+
+    BoostFpsPotatoMode = false,
+
+    -- Auto Summon (Featured Gate)
+
+    AutoSummon = false,
+
+    SummonBanner = "Eclipse",
+
+    SummonTargetUnits = {},
+
+    SummonTier = "Normal",
+
+    SummonCount = 10,
+
+    SummonUsePaid = false,
+
+    SummonStopWhenObtained = true
 
 }
 
@@ -804,27 +804,46 @@ local function UpdateSelectedStages(val)
 
     local selectedList = {}
 
+    -- Only labels that still exist in the dropdown are accepted. Legacy entries
+    -- such as "ด่านท้ายสุด (Stage 13)" are dropped here, otherwise a stale saved
+    -- value keeps Stage 13 enabled even after the user removes it.
+    local validStage = {}
+
+    for _, label in ipairs(ALL_STAGES) do
+
+        validStage[label] = true
+
+    end
+
+    local function acceptStage(item)
+
+        if type(item) ~= "string" then return end
+
+        if not validStage[item] then return end
+
+        if selectedMap[item] then return end
+
+        selectedMap[item] = true
+
+        table.insert(selectedList, item)
+
+    end
+
     if type(val) == "table" then
 
         for k, v in pairs(val) do
 
             if type(k) == "number" and type(v) == "string" then
 
-                selectedMap[v] = true
-
-                table.insert(selectedList, v)
+                acceptStage(v)
 
             elseif type(k) == "string" and v == true then
 
-                selectedMap[k] = true
-
-                table.insert(selectedList, k)
+                acceptStage(k)
 
             elseif type(v) == "string" then
 
-                selectedMap[v] = true
-
-                table.insert(selectedList, v)
+                acceptStage(v)
 
             end
 
@@ -832,33 +851,61 @@ local function UpdateSelectedStages(val)
 
     elseif type(val) == "string" then
 
-        selectedMap[val] = true
-
-        table.insert(selectedList, val)
+        acceptStage(val)
 
     end
 
+    -- Nothing usable left (e.g. the saved list only held an old label):
+    -- fall back to the explicit "all stages" entry so the filter stays visible.
+    if #selectedList == 0 then
+
+        selectedMap["ทุกด่าน (All Stages)"] = true
+
+        table.insert(selectedList, "ทุกด่าน (All Stages)")
+
+    end
+
+    Config.SelectedStagesMap = selectedMap
+
+    Config.SelectedStagesList = selectedList
 
 
-    -- Automatically map "ด่านท้ายสุด" / "Last Stage" to Stage 13
+
+    -- Explicit "Stage N" picks are the single source of truth: they always win
+    -- over a lingering "ทุกด่าน (All Stages)" entry, so a stale dropdown value
+    -- can never re-enable a stage the user removed.
+
+    local explicitNumbers = {}
 
     for item, enabled in pairs(selectedMap) do
 
-        if enabled and (item:find("ด่านท้าย") or item:find("Last") or item:find("End")) then
+        if enabled then
 
-            selectedMap["Stage 13"] = true
+            local label = tostring(item)
 
-            selectedMap["Stage13"] = true
+            local stageNumber = tonumber(string.match(label, "[Ss]tage%s*(%d+)"))
+
+            if not stageNumber and not string.find(string.lower(label), "all") and not string.find(label, "ทุก") then
+
+                stageNumber = tonumber(string.match(label, "(%d+)"))
+
+            end
+
+            if stageNumber then
+
+                explicitNumbers[stageNumber] = true
+
+            end
 
         end
 
     end
 
+    Config.SelectedStageNumbers = explicitNumbers
 
+    Config.SelectedStagesAll = (selectedMap["ทุกด่าน (All Stages)"] == true or selectedMap["All"] == true)
 
-    Config.SelectedStagesMap = selectedMap
-
-    Config.SelectedStagesList = selectedList
+        and next(explicitNumbers) == nil
 
 end
 
@@ -1150,7 +1197,27 @@ local function SaveConfig()
 
             RejoinScriptUrl = Config.RejoinScriptUrl or "",
 
-            AutoRedeemCodes = Config.AutoRedeemCodes ~= false
+            AutoRedeemCodes = Config.AutoRedeemCodes ~= false,
+
+            -- Boost FPS / Potato Mode
+
+            BoostFpsPotatoMode = Config.BoostFpsPotatoMode == true,
+
+            -- Auto Summon (Featured Gate)
+
+            AutoSummon = Config.AutoSummon == true,
+
+            SummonBanner = Config.SummonBanner or "Eclipse",
+
+            SummonTargetUnits = Config.SummonTargetUnits or {},
+
+            SummonTier = Config.SummonTier or "Normal",
+
+            SummonCount = Config.SummonCount or 10,
+
+            SummonUsePaid = Config.SummonUsePaid == true,
+
+            SummonStopWhenObtained = Config.SummonStopWhenObtained ~= false
 
         }
 
@@ -1389,6 +1456,28 @@ local function LoadConfig()
 
                 if type(data.RejoinScriptUrl) == "string" then Config.RejoinScriptUrl = data.RejoinScriptUrl end
 
+                -- Boost FPS / Potato Mode
+
+                if type(data.BoostFpsPotatoMode) == "boolean" then Config.BoostFpsPotatoMode = data.BoostFpsPotatoMode end
+
+                -- Auto Summon (Featured Gate)
+
+                if type(data.AutoSummon) == "boolean" then Config.AutoSummon = data.AutoSummon end
+
+                if type(data.SummonBanner) == "string" and data.SummonBanner ~= "" then Config.SummonBanner = data.SummonBanner end
+
+                if type(data.SummonTargetUnits) == "table" then Config.SummonTargetUnits = data.SummonTargetUnits end
+
+                if type(data.SummonTier) == "string" and data.SummonTier ~= "" then Config.SummonTier = data.SummonTier end
+
+                local sc = tonumber(data.SummonCount)
+
+                if sc == 1 or sc == 10 or sc == 50 then Config.SummonCount = sc end
+
+                if type(data.SummonUsePaid) == "boolean" then Config.SummonUsePaid = data.SummonUsePaid end
+
+                if type(data.SummonStopWhenObtained) == "boolean" then Config.SummonStopWhenObtained = data.SummonStopWhenObtained end
+
             end
 
         end
@@ -1404,6 +1493,9 @@ end
 LoadConfig()
 
 UpdateSelectedStages(Config.SelectedStagesList or DEFAULT_SELECTED_STAGES)
+
+-- Persist the sanitized list so dead labels never come back on the next load.
+pcall(SaveConfig)
 
 UpdateSelectedRarities(Config.SelectedRaritiesList or DEFAULT_SELECTED_RARITIES)
 
@@ -1421,11 +1513,17 @@ UpdateSelectedSellRarities(Config.SelectedSellRarities)
 
 local Window = WindUI:CreateWindow({
 
-    Title = "Steal an Anime Pack made by x2Sunz and Ud0",
+    Title = "Steal an Anime Pack",
+
+    Author = "by x2Sunz & Ud0",
 
     Folder = "ftgshub",
 
-    Icon = "solar:folder-2-bold-duotone",
+    Icon = "solar:crown-bold",
+
+    Theme = "Dark",
+
+    SideBarWidth = 195,
 
     NewElements = true,
 
@@ -1437,9 +1535,11 @@ local Window = WindUI:CreateWindow({
 
         Title = "Open Menu",
 
+        Icon = "solar:crown-bold",
+
         CornerRadius = UDim.new(1, 0),
 
-        StrokeThickness = 3,
+        StrokeThickness = 2,
 
         Enabled = true,
 
@@ -1453,9 +1553,9 @@ local Window = WindUI:CreateWindow({
 
         Color = ColorSequence.new(
 
-            Color3.fromHex("#30FF6A"),
+            Color3.fromHex("#38BDF8"),
 
-            Color3.fromHex("#e7ff2f")
+            Color3.fromHex("#A855F7")
 
         ),
 
@@ -1463,7 +1563,7 @@ local Window = WindUI:CreateWindow({
 
     Topbar = {
 
-        Height = 44,
+        Height = 46,
 
         ButtonsType = "Mac",
 
@@ -1479,11 +1579,23 @@ getgenv()._AnimePackWindUI = Window
 
 Window:Tag({
 
-    Title = "v1",
+    Title = "v2.0",
 
-    Icon = "github",
+    Icon = "solar:bolt-bold",
 
-    Color = Color3.fromHex("#1c1c1c"),
+    Color = Color3.fromHex("#7C3AED"),
+
+    Border = true,
+
+})
+
+Window:Tag({
+
+    Title = "All-in-One",
+
+    Icon = "solar:shield-check-bold",
+
+    Color = Color3.fromHex("#0EA5E9"),
 
     Border = true,
 
@@ -1641,13 +1753,21 @@ end
 
 local function IsStageEnabled(stageName)
 
-    for k, v in pairs(Config.SelectedStagesMap) do
+    local stageNumber = tonumber(string.match(stageName, "%d+"))
 
-        if v == true and (k:find("All") or k:find("ทุก")) then
+    -- Explicit picks first: while any concrete "Stage N" is selected, "All Stages"
+    -- is ignored. This is what keeps the bot out of Stage 13 when it isn't chosen.
+    local explicit = Config.SelectedStageNumbers
 
-            return true
+    if type(explicit) == "table" and next(explicit) ~= nil then
 
-        end
+        return stageNumber ~= nil and explicit[stageNumber] == true
+
+    end
+
+    if Config.SelectedStagesAll then
+
+        return true
 
     end
 
@@ -1657,25 +1777,48 @@ local function IsStageEnabled(stageName)
 
     end
 
-    local num = string.match(stageName, "%d+")
+    if stageNumber then
 
-    if num then
+        return Config.SelectedStagesMap["Stage " .. stageNumber] == true
 
-        if Config.SelectedStagesMap["Stage " .. num] or Config.SelectedStagesMap["Stage" .. num] then
-
-            return true
-
-        end
-
-        if (num == "13" or tonumber(num) == 13) and (Config.SelectedStagesMap["ด่านท้ายสุด (Stage 13)"] or Config.SelectedStagesMap["ด่านท้าย"] or Config.SelectedStagesMap["Stage 13 (ด่านท้ายสุด)"]) then
-
-            return true
-
-        end
+            or Config.SelectedStagesMap["Stage" .. stageNumber] == true
 
     end
 
     return Config.SelectedStagesMap[stageName] == true
+
+end
+
+-- Human readable stage filter for the status line.
+local function GetStageFilterText()
+
+    local explicit = Config.SelectedStageNumbers
+
+    if type(explicit) == "table" and next(explicit) ~= nil then
+
+        local numbers = {}
+
+        for number in pairs(explicit) do
+
+            table.insert(numbers, number)
+
+        end
+
+        table.sort(numbers)
+
+        local labels = {}
+
+        for _, number in ipairs(numbers) do
+
+            table.insert(labels, "Stage " .. tostring(number))
+
+        end
+
+        return table.concat(labels, ", ")
+
+    end
+
+    return "ทุกด่าน (All Stages)"
 
 end
 
@@ -4194,9 +4337,97 @@ local lastDungeonAttempt = 0
 
 
 
+local function GetTeamCap()
+
+    if TowerUtil and TowerUtil.GetTeamSize and PlayerData and PlayerData.Get and TowerConfig and TowerConfig.DataName then
+
+        local ok, cap = pcall(TowerUtil.GetTeamSize, PlayerData.Get(TowerConfig.DataName))
+
+        if ok and type(cap) == "number" and cap > 0 then
+
+            return cap
+
+        end
+
+    end
+
+    return (TowerConfig and TowerConfig.TeamSize) or 4
+
+end
+
+
+
+local function GetServerEquippedTeam()
+
+    if PlayerData and PlayerData.Get and TowerConfig and TowerConfig.DataName then
+
+        local ok, towerData = pcall(PlayerData.Get, TowerConfig.DataName)
+
+        if ok and type(towerData) == "table" and type(towerData.Team) == "table" then
+
+            return towerData.Team
+
+        end
+
+    end
+
+    return nil
+
+end
+
+
+
+local function IsPlayableDungeonUnit(pack)
+
+    if type(pack) ~= "table" then return false end
+
+    if not PacksConfig or not PacksConfig.IsCharacter(pack) then return false end
+
+    if not pack.Id or pack.OpeningCommittedAt ~= nil then return false end
+
+    if type(pack.CharacterName) ~= "string" then return false end
+
+    if CharacterConfig and CharacterConfig.Get then
+
+        local cfg = CharacterConfig.Get(pack.CharacterName)
+
+        if not cfg then return false end
+
+        local stage = tostring(cfg.Stage)
+
+        if stage == "Dungeons" or stage == "DungeonPack" or stage == "InfinityCastle" or stage == "ValleyOfTheEnd" then
+
+            return false
+
+        end
+
+        if TowerUtil and TowerUtil.NeverPlayable and TowerUtil.NeverPlayable[pack.CharacterName] then
+
+            return false
+
+        end
+
+        local rarityRank = PacksConfig.RarityRank or {}
+
+        local rank = rarityRank[pack.Rarity or cfg.Rarity]
+
+        if rank == nil or rank < (rarityRank.Cosmic or 7) then
+
+            return false
+
+        end
+
+    end
+
+    return true
+
+end
+
+
+
 local function GetBestUnits(maxCount)
 
-    maxCount = maxCount or (TowerConfig and TowerConfig.TeamSize or 4)
+    maxCount = maxCount or GetTeamCap()
 
     if not PlayerData or not PacksConfig then return {} end
 
@@ -4214,7 +4445,7 @@ local function GetBestUnits(maxCount)
 
     local function addPack(pack)
 
-        if type(pack) == "table" and PacksConfig.IsCharacter(pack) and pack.Id and not seenIds[pack.Id] then
+        if IsPlayableDungeonUnit(pack) and not seenIds[pack.Id] then
 
             seenIds[pack.Id] = true
 
@@ -4252,21 +4483,27 @@ local function GetBestUnits(maxCount)
 
 
 
-    if type(inv.Packs.Placed) == "table" then
-
-        for _, p in pairs(inv.Packs.Placed) do addPack(p) end
-
-    end
-
     if type(inv.Packs.Backpack) == "table" then
 
         for _, p in pairs(inv.Packs.Backpack) do addPack(p) end
 
     end
 
+    if type(inv.Packs.Placed) == "table" then
+
+        for _, p in pairs(inv.Packs.Placed) do addPack(p) end
+
+    end
+
 
 
     table.sort(allUnits, function(a, b)
+
+        if a.Damage == b.Damage then
+
+            return tostring(a.Id) < tostring(b.Id)
+
+        end
 
         return a.Damage > b.Damage
 
@@ -4308,7 +4545,7 @@ local function SetTeam(ids)
 
     local lastRes = nil
 
-    for attempt = 1, 2 do
+    for attempt = 1, 4 do
 
         lastSetTeamAt = os.clock()
 
@@ -4345,7 +4582,7 @@ local function SetTeam(ids)
 
         end
 
-        task.wait(0.55)
+        task.wait(0.65)
 
     end
 
@@ -4357,9 +4594,21 @@ local function IsSameTeamIds(a, b)
 
     if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
 
+    local counts = {}
+
     for i = 1, #a do
 
-        if a[i] ~= b[i] then return false end
+        counts[a[i]] = (counts[a[i]] or 0) + 1
+
+    end
+
+    for i = 1, #b do
+
+        local c = counts[b[i]]
+
+        if not c or c <= 0 then return false end
+
+        counts[b[i]] = c - 1
 
     end
 
@@ -4369,7 +4618,7 @@ end
 
 local function GetBestUnitsWithRetry(targetCount)
 
-    targetCount = targetCount or (TowerConfig and TowerConfig.TeamSize) or 4
+    targetCount = targetCount or GetTeamCap()
 
     -- One odd inventory entry used to take the whole pick down with it.
     local function safeBestUnits()
@@ -4401,7 +4650,7 @@ end
 
 local function EquipBestTeam()
 
-    local targetCount = (TowerConfig and TowerConfig.TeamSize) or 4
+    local targetCount = GetTeamCap()
 
     local topIds = GetBestUnitsWithRetry(targetCount)
 
@@ -4413,10 +4662,10 @@ local function EquipBestTeam()
 
 end
 
--- Check first that all 4 units are equipped; if not, equip best 4 before allowing dungeon entry.
+-- Check first that all slots (TeamCap / 4) are equipped with playable best units before allowing dungeon entry.
 local function EnsureBestTeamReady()
 
-    local targetCount = (TowerConfig and TowerConfig.TeamSize) or 4
+    local targetCount = GetTeamCap()
 
     local topIds = GetBestUnitsWithRetry(targetCount)
 
@@ -4426,9 +4675,12 @@ local function EnsureBestTeamReady()
 
     end
 
-    if #lastEquippedTeamIds >= targetCount and (os.clock() - lastEquippedTeamAt) < 10 and IsSameTeamIds(lastEquippedTeamIds, topIds) then
+    -- Check real server-synced team first (PlayerData[TowerConfig.DataName].Team).
+    local serverTeam = GetServerEquippedTeam()
 
-        return true, #lastEquippedTeamIds, topIds
+    if type(serverTeam) == "table" and #serverTeam >= targetCount and IsSameTeamIds(serverTeam, topIds) then
+
+        return true, #serverTeam, topIds
 
     end
 
@@ -4490,13 +4742,42 @@ end
 
 local function EquipBestGear()
 
-    local bestBySlot = GetBestGears()
+    if not Remotes then return false, false, 0 end
 
-    if not Remotes then return false, false end
+    -- Try native server-side EquipBest remote first (matches Backpack UI).
+    local equipBestRemote = nil
+
+    pcall(function()
+
+        equipBestRemote = Remotes.Get("Items", "EquipBest")
+
+    end)
+
+    if equipBestRemote then
+
+        local okBest, resBest = pcall(function()
+
+            return equipBestRemote:Invoke()
+
+        end)
+
+        if okBest and ((type(resBest) == "table" and resBest.Success ~= false) or resBest == true) then
+
+            local changed = (type(resBest) == "table" and (resBest.Changed == true or (tonumber(resBest.Equipped) or 0) > 0)) or true
+
+            local count = (type(resBest) == "table" and tonumber(resBest.Equipped)) or 0
+
+            return true, changed, count
+
+        end
+
+    end
+
+    local bestBySlot = GetBestGears()
 
     local equipRemote = Remotes.Get("Items", "Equip")
 
-    if not equipRemote then return false, false end
+    if not equipRemote then return false, false, 0 end
 
     
 
@@ -5965,9 +6246,20 @@ end)
 -- 13.5 CODE REDEEMER (HARDCODED LIST + MANUAL BUTTON)
 -- ============================================================================
 
--- Active codes (refreshed 2026-12-06). Newest first — expired entries simply return
+-- Active codes (refreshed 2026-12-13). Newest first — expired entries simply return
 -- "That code doesn't exist.", they never break the loop.
 local HARDCODED_CODES = {
+    "TripleSpeed",
+    "GoodGrades",
+    "CraftTime",
+    "SantaLuck",
+    "GoodTraits",
+    "DivinityGift",
+    "UPDATE5",
+    "DugeonSummon",
+    "GemsPlease",
+    "RichAgain",
+    "AnimeClips",
     "AdminAbuse8",
     "WereFixingBugs",
     "SunGod",
@@ -6097,11 +6389,11 @@ local homeTabOptions = {
 
     Title = "Home",
 
-    Desc = "Autonomous Collection & Training",
+    Desc = "Auto Farm, Speed, Treadmill & Rebirth",
 
-    Icon = "solar:info-square-bold",
+    Icon = "solar:home-2-bold",
 
-    IconColor = Grey,
+    IconColor = Color3.fromHex("#38BDF8"),
 
     IconShape = "Square",
 
@@ -6191,7 +6483,7 @@ task.spawn(function()
 
             pcall(function()
 
-                StatusLabel:SetDesc("Status: " .. tostring(Config.Status))
+                StatusLabel:SetDesc("Status: " .. tostring(Config.Status) .. " • ด่านที่ฟาร์ม: " .. GetStageFilterText())
 
             end)
 
@@ -6567,7 +6859,9 @@ HomeTab:Button({
 
 HomeTab:Section({
 
-    Title = "Codes (รับโค้ดฟรี)"
+    Title = "Codes (รับโค้ดฟรี)",
+
+    Icon = "solar:gift-bold",
 
 })
 
@@ -6603,7 +6897,7 @@ local DungeonTab = Window:Tab({
 
     Icon = "solar:sword-bold",
 
-    IconColor = Grey,
+    IconColor = Color3.fromHex("#EF4444"),
 
     IconShape = "Square",
 
@@ -6803,7 +7097,9 @@ end)
 
 DungeonTab:Section({
 
-    Title = "Double Dugeons Automation (ระบบดันเจี้ยนอัตโนมัติ)"
+    Title = "Double Dungeons Automation (ระบบดันเจี้ยนอัตโนมัติ)",
+
+    Icon = "solar:sword-bold",
 
 })
 
@@ -6951,7 +7247,9 @@ DungeonTab:Toggle({
 
 DungeonTab:Section({
 
-    Title = "Dungeon Actions & Teleport (ปุ่มคำสั่งด่วน)"
+    Title = "Dungeon Actions & Teleport (ปุ่มคำสั่งด่วน)",
+
+    Icon = "solar:play-bold",
 
 })
 
@@ -7233,7 +7531,7 @@ local CardTab = Window:Tab({
 
     Icon = "solar:card-2-bold",
 
-    IconColor = Grey,
+    IconColor = Color3.fromHex("#F59E0B"),
 
     IconShape = "Square",
 
@@ -7245,7 +7543,9 @@ local CardTab = Window:Tab({
 
 CardTab:Section({
 
-    Title = "Card Automation (ออโต้กาง / เปิดการ์ด)"
+    Title = "Card Automation (ออโต้กาง / เปิดการ์ด)",
+
+    Icon = "solar:card-2-bold",
 
 })
 
@@ -7317,7 +7617,9 @@ CardTab:Toggle({
 
 CardTab:Section({
 
-    Title = "Card Selling (ขายการ์ดอัตโนมัติ)"
+    Title = "Card Selling (ขายการ์ดอัตโนมัติ)",
+
+    Icon = "solar:tag-price-bold",
 
 })
 
@@ -7399,7 +7701,9 @@ CardTab:Button({
 
 CardTab:Section({
 
-    Title = "Auto Buy Upgrades (ออโต้ซื้อของอัปเกรด)"
+    Title = "Auto Buy Upgrades (ออโต้ซื้อของอัปเกรด)",
+
+    Icon = "solar:cart-large-2-bold",
 
 })
 
@@ -7451,7 +7755,9 @@ CardTab:Toggle({
 
 CardTab:Section({
 
-    Title = "Discord Webhook (แจ้งเตือนผ่านดิสคอร์ด)"
+    Title = "Discord Webhook (แจ้งเตือนผ่านดิสคอร์ด)",
+
+    Icon = "solar:bell-bold",
 
 })
 
@@ -7817,7 +8123,7 @@ end
 
 local function ICGetTeamIds()
     local ok, ids = pcall(function()
-        return GetBestUnits(TowerConfig and TowerConfig.TeamSize or 4)
+        return GetBestUnits(GetTeamCap and GetTeamCap() or (TowerConfig and TowerConfig.TeamSize) or 4)
     end)
     if ok and type(ids) == "table" then return ids end
     return {}
@@ -8169,9 +8475,9 @@ end
 
 local ICTab = Window:Tab({
     Title = "Infinity Castle",
-    Desc = "⛩️ Auto Infinity Castle — ฟังก์ชันครบชุด",
-    Icon = "solar:sword-bold",
-    IconColor = Grey,
+    Desc = "Auto Infinity Castle — ฟังก์ชันครบชุด",
+    Icon = "solar:flame-bold",
+    IconColor = Color3.fromHex("#EC4899"),
     IconShape = "Square",
     Border = true,
 })
@@ -8228,7 +8534,7 @@ task.spawn(function()
     end
 end)
 
-ICTab:Section({ Title = "Automation (ระบบอัตโนมัติ)" })
+ICTab:Section({ Title = "Automation (ระบบอัตโนมัติ)", Icon = "solar:flame-bold" })
 
 ICTab:Toggle({
     Title = "Auto Infinity Castle (เล่นปราสาทอัตโนมัติ)",
@@ -8271,7 +8577,7 @@ ICTab:Toggle({
     end,
 })
 
-ICTab:Section({ Title = "Exit Gates (เงื่อนไขออกอัตโนมัติ)" })
+ICTab:Section({ Title = "Exit Gates (เงื่อนไขออกอัตโนมัติ)", Icon = "solar:logout-2-bold" })
 
 ICTab:Toggle({
     Title = "Stop At Wave (ออกเมื่อถึงเวฟที่ตั้ง)",
@@ -8296,7 +8602,7 @@ ICTab:Input({
     end,
 })
 
-ICTab:Section({ Title = "Actions (ปุ่มคำสั่งด่วน)" })
+ICTab:Section({ Title = "Actions (ปุ่มคำสั่งด่วน)", Icon = "solar:play-bold" })
 
 ICTab:Button({
     Title = "เข้า Infinity Castle ทันที (Enter Now)",
@@ -8536,10 +8842,36 @@ VALLEY.Enter = function()
         return false, string.format("Speed ไม่ถึง 50B (มี %s / %s)", VALLEY.Fmt(speed), VALLEY.Fmt(need))
     end
 
-    local ids = ICGetTeamIds()
-    if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
+    local ids = nil
+    local teamOk = false
 
-    ICInvoke("DungeonParty", "SetTeam", ids)
+    if Config.AutoEquipBestTeam and EnsureBestTeamReady then
+        local okReady, countOrErr, readyIds = EnsureBestTeamReady()
+        if not okReady then
+            local cap = (GetTeamCap and GetTeamCap()) or 4
+            return false, string.format("ทีมยังไม่ครบ %d ตัว (%d/%d) — ใส่ให้ครบก่อนลง Valley", cap, tonumber(countOrErr) or 0, cap)
+        end
+        ids = readyIds
+        teamOk = true
+        task.wait(0.2)
+    end
+
+    if Config.AutoEquipBestGear and EquipBestGear then
+        pcall(EquipBestGear)
+        task.wait(0.15)
+    end
+
+    if not ids then
+        ids = ICGetTeamIds()
+        if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
+
+        local okTeam, teamResult = SetTeam(ids)
+        teamOk = okTeam and not (type(teamResult) == "table" and teamResult.Success == false)
+    end
+
+    if not teamOk then
+        return false, "ตั้งทีมไม่สำเร็จ (SetTeam failed) จะลองใหม่รอบถัดไป"
+    end
     task.wait(0.6)
 
     for _, towerName in ipairs({ VALLEY.TowerName, VALLEY.TowerAlias }) do
@@ -8691,9 +9023,9 @@ end)
 
 VALLEY.Tab = Window:Tab({
     Title = "Valley Of The End",
-    Desc = "🌊 Dungeon ใหม่ — Auto ครบชุด",
-    Icon = "solar:sword-bold",
-    IconColor = Grey,
+    Desc = "Valley Of The End — Auto ครบชุด",
+    Icon = "solar:bolt-circle-bold",
+    IconColor = Color3.fromHex("#06B6D4"),
     IconShape = "Square",
     Border = true,
 })
@@ -8748,7 +9080,7 @@ task.spawn(function()
     end
 end)
 
-VALLEY.Tab:Section({ Title = "Automation (ระบบอัตโนมัติ)" })
+VALLEY.Tab:Section({ Title = "Automation (ระบบอัตโนมัติ)", Icon = "solar:bolt-circle-bold" })
 
 VALLEY.Tab:Toggle({
     Title = "Auto Valley Of The End (เล่น Valley อัตโนมัติ)",
@@ -8791,7 +9123,7 @@ VALLEY.Tab:Toggle({
     end,
 })
 
-VALLEY.Tab:Section({ Title = "Exit Gates (เงื่อนไขออกอัตโนมัติ)" })
+VALLEY.Tab:Section({ Title = "Exit Gates (เงื่อนไขออกอัตโนมัติ)", Icon = "solar:logout-2-bold" })
 
 VALLEY.Tab:Toggle({
     Title = "Stop At Wave (ออกเมื่อถึงเวฟที่ตั้ง)",
@@ -8816,7 +9148,7 @@ VALLEY.Tab:Input({
     end,
 })
 
-VALLEY.Tab:Section({ Title = "Actions (ปุ่มคำสั่งด่วน)" })
+VALLEY.Tab:Section({ Title = "Actions (ปุ่มคำสั่งด่วน)", Icon = "solar:play-bold" })
 
 VALLEY.Tab:Button({
     Title = "เข้า Valley ทันที (Enter Now)",
@@ -9107,10 +9439,10 @@ end)
 -- ============================================================================
 
 UTIL.Tab = Window:Tab({
-    Title = "Auto Rejoin & Codes",
-    Desc = "เชื่อมต่อใหม่อัตโนมัติ + รับโค้ดอัตโนมัติ",
-    Icon = "solar:refresh-bold",
-    IconColor = Grey,
+    Title = "Utility & FPS",
+    Desc = "Auto Rejoin, Auto Codes & Boost FPS",
+    Icon = "solar:settings-bold",
+    IconColor = Color3.fromHex("#10B981"),
     IconShape = "Square",
     Border = true,
 })
@@ -9154,7 +9486,7 @@ task.spawn(function()
     end
 end)
 
-UTIL.Tab:Section({ Title = "Auto Rejoin (เชื่อมต่อใหม่เบื้องหลัง)" })
+UTIL.Tab:Section({ Title = "Auto Rejoin (เชื่อมต่อใหม่เบื้องหลัง)", Icon = "solar:refresh-bold" })
 
 UTIL.Tab:Toggle({
     Title = "Auto Rejoin (เปิดใช้งานเบื้องหลัง)",
@@ -9258,7 +9590,7 @@ UTIL.Tab:Button({
     end,
 })
 
-UTIL.Tab:Section({ Title = "Auto Redeem Codes (รับโค้ดอัตโนมัติ)" })
+UTIL.Tab:Section({ Title = "Auto Redeem Codes (รับโค้ดอัตโนมัติ)", Icon = "solar:gift-bold" })
 
 UTIL.Tab:Toggle({
     Title = "Auto Redeem On Load",
@@ -9277,6 +9609,665 @@ UTIL.Tab:Button({
         RedeemAllCodes()
     end,
 })
+
+-- ============================================================================
+-- 19. BOOST FPS / POTATO MODE (GAME SETTINGS + CLIENT GRAPHICS OPTIMIZER)
+-- ============================================================================
+
+task.spawn(function()
+    local FPS_BOOST = {
+        Applied = false,
+        SavedLighting = {},
+        SavedPostEffects = {},
+        SavedTerrain = {},
+        SavedQualityLevel = nil,
+        Status = "ปิดใช้งาน",
+    }
+
+    local function ApplyBoostFpsPotatoMode(enabled)
+        enabled = enabled == true
+        FPS_BOOST.Applied = enabled
+
+        -- 1. Toggle in-game PotatoMode / PerformanceMode / Hide* settings via server remote + client helpers
+        local gameSettings = {
+            { Id = "PotatoMode", Value = enabled },
+            { Id = "PerformanceMode", Value = enabled },
+            { Id = "HideDecorations", Value = enabled },
+            { Id = "HideOthersUnits", Value = enabled },
+            { Id = "HideOtherAuras", Value = enabled },
+            { Id = "HideMyAura", Value = enabled },
+            { Id = "HideGears", Value = enabled },
+            { Id = "HideOthersPacks", Value = enabled },
+            { Id = "HideMyPacks", Value = enabled },
+            { Id = "RarityCinematics", Value = not enabled },
+            { Id = "CameraShake", Value = not enabled },
+            { Id = "Vibrations", Value = not enabled },
+        }
+
+        task.spawn(function()
+            if Remotes and Remotes.Get then
+                local updateRemote = nil
+                pcall(function() updateRemote = Remotes.Get("Settings", "Update") end)
+                if updateRemote then
+                    for _, item in ipairs(gameSettings) do
+                        pcall(function()
+                            updateRemote:Invoke({ Id = item.Id, Value = item.Value })
+                        end)
+                        task.wait(0.05)
+                    end
+                end
+            end
+        end)
+
+        -- Apply client-side game helpers immediately without waiting for server round-trip
+        pcall(function()
+            local uiHelpers = ReplicatedStorage:FindFirstChild("UI") and ReplicatedStorage.UI:FindFirstChild("Helpers")
+            if uiHelpers then
+                local potatoMod = uiHelpers:FindFirstChild("PotatoMode")
+                if potatoMod then
+                    local m = require(potatoMod)
+                    if type(m) == "table" and m.Set then m.Set(enabled) end
+                end
+                local perfMod = uiHelpers:FindFirstChild("PerformanceMode")
+                if perfMod then
+                    local m = require(perfMod)
+                    if type(m) == "table" and m.Set then m.Set(enabled) end
+                end
+                local decoMod = uiHelpers:FindFirstChild("DecorationsOff")
+                if decoMod then
+                    local m = require(decoMod)
+                    if type(m) == "table" and m.Set then m.Set(enabled) end
+                end
+            end
+        end)
+
+        -- 2. Extra client-side Lighting / Terrain / QualityLevel optimization (reversible)
+        pcall(function()
+            local Lighting = game:GetService("Lighting")
+            if enabled then
+                if FPS_BOOST.SavedLighting.GlobalShadows == nil then
+                    FPS_BOOST.SavedLighting.GlobalShadows = Lighting.GlobalShadows
+                    FPS_BOOST.SavedLighting.FogEnd = Lighting.FogEnd
+                    FPS_BOOST.SavedLighting.EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale
+                    FPS_BOOST.SavedLighting.EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale
+                end
+                Lighting.GlobalShadows = false
+                Lighting.FogEnd = 9e9
+                Lighting.EnvironmentDiffuseScale = 0
+                Lighting.EnvironmentSpecularScale = 0
+
+                for _, child in ipairs(Lighting:GetChildren()) do
+                    if child:IsA("PostEffect") then
+                        if FPS_BOOST.SavedPostEffects[child] == nil then
+                            FPS_BOOST.SavedPostEffects[child] = child.Enabled
+                        end
+                        child.Enabled = false
+                    end
+                end
+            else
+                if FPS_BOOST.SavedLighting.GlobalShadows ~= nil then
+                    Lighting.GlobalShadows = FPS_BOOST.SavedLighting.GlobalShadows
+                    Lighting.FogEnd = FPS_BOOST.SavedLighting.FogEnd
+                    Lighting.EnvironmentDiffuseScale = FPS_BOOST.SavedLighting.EnvironmentDiffuseScale
+                    Lighting.EnvironmentSpecularScale = FPS_BOOST.SavedLighting.EnvironmentSpecularScale
+                end
+                for effect, wasEnabled in pairs(FPS_BOOST.SavedPostEffects) do
+                    if effect and effect.Parent then
+                        pcall(function() effect.Enabled = wasEnabled end)
+                    end
+                end
+                table.clear(FPS_BOOST.SavedPostEffects)
+            end
+        end)
+
+        pcall(function()
+            local terrain = Workspace and Workspace.Terrain
+            if terrain then
+                if enabled then
+                    if FPS_BOOST.SavedTerrain.WaterWaveSize == nil then
+                        FPS_BOOST.SavedTerrain.WaterWaveSize = terrain.WaterWaveSize
+                        FPS_BOOST.SavedTerrain.WaterWaveSpeed = terrain.WaterWaveSpeed
+                        FPS_BOOST.SavedTerrain.WaterReflectance = terrain.WaterReflectance
+                        FPS_BOOST.SavedTerrain.WaterTransparency = terrain.WaterTransparency
+                    end
+                    terrain.WaterWaveSize = 0
+                    terrain.WaterWaveSpeed = 0
+                    terrain.WaterReflectance = 0
+                    terrain.WaterTransparency = 0
+                elseif FPS_BOOST.SavedTerrain.WaterWaveSize ~= nil then
+                    terrain.WaterWaveSize = FPS_BOOST.SavedTerrain.WaterWaveSize
+                    terrain.WaterWaveSpeed = FPS_BOOST.SavedTerrain.WaterWaveSpeed
+                    terrain.WaterReflectance = FPS_BOOST.SavedTerrain.WaterReflectance
+                    terrain.WaterTransparency = FPS_BOOST.SavedTerrain.WaterTransparency
+                end
+            end
+        end)
+
+        pcall(function()
+            local renderSettings = settings and settings().Rendering
+            if renderSettings then
+                if enabled then
+                    if FPS_BOOST.SavedQualityLevel == nil then
+                        FPS_BOOST.SavedQualityLevel = renderSettings.QualityLevel
+                    end
+                    renderSettings.QualityLevel = Enum.QualityLevel.Level01
+                elseif FPS_BOOST.SavedQualityLevel ~= nil then
+                    renderSettings.QualityLevel = FPS_BOOST.SavedQualityLevel
+                end
+            end
+        end)
+
+        FPS_BOOST.Status = enabled and "เปิดใช้งาน (Potato + Ultra FPS)" or "ปิดใช้งาน"
+    end
+
+    UTIL.Tab:Section({ Title = "Boost FPS / Potato Mode (ลดแลคสูงสุด)", Icon = "solar:cpu-bolt-bold" })
+
+    UTIL.Tab:Toggle({
+        Title = "Boost FPS / Potato Mode",
+        Desc = "เปิด PotatoMode + PerformanceMode + ซ่อนยูนิต/แพ็ค/ออร่า/ของตกแต่ง + ลดแสงเงาและเอฟเฟกต์ฝั่ง Client",
+        Value = Config.BoostFpsPotatoMode == true,
+        Callback = function(value)
+            Config.BoostFpsPotatoMode = value
+            SaveConfig()
+            ApplyBoostFpsPotatoMode(value)
+            if WindUI and WindUI.Notify then
+                WindUI:Notify({
+                    Title = "Boost FPS / Potato Mode",
+                    Content = value and "เปิดโหมด Potato + ลดกราฟิกเรียบร้อยแล้ว" or "ปิดโหมด Potato และคืนค่ากราฟิกแล้ว",
+                    Duration = 3,
+                })
+            end
+        end,
+    })
+
+    if Config.BoostFpsPotatoMode == true then
+        task.defer(function()
+            task.wait(2)
+            pcall(ApplyBoostFpsPotatoMode, true)
+        end)
+    end
+end)
+
+-- ============================================================================
+-- 20. AUTO SUMMON ENGINE (FEATURED GATE — ONLY SUMMONS WHEN TARGET IS IN BANNER)
+-- ============================================================================
+
+task.spawn(function()
+    local SummonConfig = nil
+    pcall(function()
+        SummonConfig = require(ReplicatedStorage.Shared.Configs.SummonConfig)
+    end)
+
+    local SUMMON = {
+        State = nil,
+        LastStateAt = 0,
+        LastRollAt = 0,
+        TotalRolls = 0,
+        TargetHits = 0,
+        LastHit = "-",
+        Status = "ปิดใช้งาน (Idle)",
+        Rolling = false,
+    }
+
+    local function NormalizeTargetList(val)
+        local out = {}
+        local seen = {}
+        if type(val) == "string" then
+            if val ~= "" then
+                table.insert(out, val)
+            end
+        elseif type(val) == "table" then
+            for k, v in pairs(val) do
+                if type(k) == "number" and type(v) == "string" and v ~= "" and not seen[v] then
+                    seen[v] = true
+                    table.insert(out, v)
+                elseif type(k) == "string" and v == true and k ~= "" and not seen[k] then
+                    seen[k] = true
+                    table.insert(out, k)
+                end
+            end
+        end
+        return out
+    end
+
+    Config.SummonTargetUnits = NormalizeTargetList(Config.SummonTargetUnits)
+
+    local function GetAllBannerIds()
+        local ids = {}
+        if SummonConfig and type(SummonConfig.Banners) == "table" then
+            for _, b in ipairs(SummonConfig.Banners) do
+                if type(b) == "table" and type(b.Id) == "string" then
+                    table.insert(ids, b.Id)
+                end
+            end
+        end
+        if #ids == 0 then
+            ids = { "Eclipse", "Starfall" }
+        end
+        return ids
+    end
+
+    local function GetBannerObj(bannerId)
+        if not SummonConfig then return nil end
+        if SummonConfig.GetBanner then
+            local ok, b = pcall(SummonConfig.GetBanner, bannerId)
+            if ok and type(b) == "table" then return b end
+        end
+        if type(SummonConfig.Banners) == "table" then
+            for _, b in ipairs(SummonConfig.Banners) do
+                if b.Id == bannerId then return b end
+            end
+            return SummonConfig.Banners[1]
+        end
+        return nil
+    end
+
+    local function GetBannerFeaturedPool(bannerId)
+        local b = GetBannerObj(bannerId)
+        local list = {}
+        if b and type(b.Featured) == "table" then
+            for _, unitName in ipairs(b.Featured) do
+                table.insert(list, unitName)
+            end
+        end
+        if #list == 0 then
+            table.insert(list, "(ไม่พบรายชื่อ Featured)")
+        end
+        return list
+    end
+
+    local function GetActiveFeaturedInfo(bannerId)
+        local b = GetBannerObj(bannerId)
+        if not b then return {}, nil, false end
+        local now = Workspace:GetServerTimeNow()
+        if b.Rotation and SummonConfig and SummonConfig.GetFeatured then
+            local ok, feat, nextAt = pcall(SummonConfig.GetFeatured, b, now)
+            if ok and type(feat) == "string" and feat ~= "" then
+                return { feat }, nextAt, true
+            end
+        end
+        return (type(b.Featured) == "table" and b.Featured or {}), nil, false
+    end
+
+    local function FormatCountdownMMSS(secondsLeft)
+        local s = math.max(0, math.floor(tonumber(secondsLeft) or 0))
+        local mins = math.floor(s / 60)
+        local rem = s % 60
+        return string.format("%dm %02ds", mins, rem)
+    end
+
+    local function IsTargetUnitInCurrentBanner(bannerId)
+        local targets = NormalizeTargetList(Config.SummonTargetUnits)
+        if #targets == 0 then
+            return false, nil, nil, "กรุณาเลือกตัวที่ต้องการสุ่มก่อน"
+        end
+
+        local targetSet = {}
+        for _, name in ipairs(targets) do
+            targetSet[name] = true
+        end
+
+        local activeFeatured, nextAt, isRotating = GetActiveFeaturedInfo(bannerId)
+        for _, feat in ipairs(activeFeatured) do
+            if targetSet[feat] then
+                return true, feat, nextAt, nil
+            end
+        end
+
+        local currentText = #activeFeatured > 0 and table.concat(activeFeatured, ", ") or "-"
+        if isRotating and nextAt then
+            local left = nextAt - Workspace:GetServerTimeNow()
+            return false, currentText, nextAt, string.format("รอตัวที่เลือกเข้าตู้ • ตอนนี้: %s (เปลี่ยนใน %s)", currentText, FormatCountdownMMSS(left))
+        end
+        return false, currentText, nextAt, string.format("ตัวที่เลือกไม่ได้อยู่ใน Featured ของตู้ %s", tostring(bannerId))
+    end
+
+    local function RefreshSummonState(force)
+        if not Remotes or not SummonConfig or not SummonConfig.Remote then return SUMMON.State end
+        if not force and (os.clock() - SUMMON.LastStateAt) < 5 then
+            return SUMMON.State
+        end
+        SUMMON.LastStateAt = os.clock()
+        local ok, st = pcall(function()
+            return Remotes.Get(SummonConfig.Remote.Namespace, SummonConfig.Remote.State):Invoke()
+        end)
+        if ok and type(st) == "table" then
+            SUMMON.State = st
+        end
+        return SUMMON.State
+    end
+
+    local function GetSummonBalance(currencyName)
+        if LocalPlayer and type(currencyName) == "string" then
+            local attr = LocalPlayer:GetAttribute(currencyName .. "Count")
+            if attr ~= nil then
+                return math.max(0, math.floor(tonumber(attr) or 0))
+            end
+        end
+        local st = SUMMON.State
+        if type(st) == "table" then
+            if currencyName == "StarShard" then return tonumber(st.Shards) or 0 end
+            if currencyName == "UniversalShard" then return tonumber(st.Universal) or 0 end
+            if currencyName == "Essence" then return tonumber(st.Essence) or 0 end
+            if currencyName == "GoldenSeal" then return tonumber(st.Seals) or 0 end
+        end
+        return 0
+    end
+
+    local function GetEffectiveSummonParams()
+        local bannerId = Config.SummonBanner or "Eclipse"
+        local b = GetBannerObj(bannerId)
+        local paid = Config.SummonUsePaid == true
+        local count = tonumber(Config.SummonCount) or 10
+        if count ~= 1 and count ~= 10 and count ~= 50 then count = 10 end
+        local tier = Config.SummonTier or "Normal"
+
+        if paid then
+            tier = (SummonConfig and SummonConfig.Paid and SummonConfig.Paid.Id) or "Paid"
+            if b and not b.PaidCurrency then
+                count = 10
+            end
+        elseif b and b.NoTiers then
+            tier = "Normal"
+        end
+
+        return bannerId, b, tier, count, paid
+    end
+
+    local SummonAutoToggleRef = nil
+
+    local function TrySummonOnce()
+        if SUMMON.Rolling then return false, "กำลังสุ่มอยู่..." end
+        if not SummonConfig or not Remotes then return false, "SummonConfig/Remotes ไม่พร้อม" end
+
+        local bannerId, b, tier, count, paid = GetEffectiveSummonParams()
+        if not b then return false, "ไม่พบตู้สุ่ม " .. tostring(bannerId) end
+
+        -- 1. Strict Featured Gate: NEVER roll unless selected target unit is currently Featured in banner
+        local inBanner, activeInfo, _, waitMsg = IsTargetUnitInCurrentBanner(bannerId)
+        if not inBanner then
+            SUMMON.Status = waitMsg or "รอตัวที่เลือกเข้าตู้..."
+            return false, SUMMON.Status
+        end
+
+        -- 2. Currency check
+        RefreshSummonState(false)
+        local currencyName, totalCost = SummonConfig.GetCost(b, tier, count, paid)
+        local haveBalance = GetSummonBalance(currencyName)
+        if haveBalance < totalCost then
+            SUMMON.Status = string.format("ของไม่พอ (%s: มี %d / ต้องใช้ %d)", tostring(currencyName), haveBalance, totalCost)
+            return false, SUMMON.Status
+        end
+
+        -- 3. Rate-limit guard
+        local rateLimit = math.max(0.45, (tonumber(SummonConfig.RateLimit) or 0.5) + 0.1)
+        if os.clock() - SUMMON.LastRollAt < rateLimit then
+            return false, SUMMON.Status
+        end
+
+        SUMMON.Rolling = true
+        SUMMON.LastRollAt = os.clock()
+        SUMMON.Status = string.format("กำลังสุ่ม %s x%d (Featured: %s)...", b.Title or bannerId, count, tostring(activeInfo))
+
+        local ok, res = pcall(function()
+            return Remotes.Get(SummonConfig.Remote.Namespace, SummonConfig.Remote.Roll):Invoke({
+                Count = count,
+                Tier = tier,
+                Banner = b.Id,
+                Paid = paid and true or nil,
+            })
+        end)
+
+        SUMMON.Rolling = false
+
+        if not (ok and type(res) == "table" and res.Success) then
+            local msg = (ok and type(res) == "table" and res.Message) or "Roll ไม่สำเร็จ"
+            SUMMON.Status = "สุ่มไม่สำเร็จ: " .. tostring(msg)
+            return false, SUMMON.Status
+        end
+
+        if type(res.State) == "table" then
+            SUMMON.State = res.State
+            SUMMON.LastStateAt = os.clock()
+        end
+
+        SUMMON.TotalRolls = SUMMON.TotalRolls + count
+
+        -- Check if we obtained any selected target unit
+        local targetSet = {}
+        for _, name in ipairs(NormalizeTargetList(Config.SummonTargetUnits)) do
+            targetSet[name] = true
+        end
+
+        local pulledUnits = type(res.Units) == "table" and res.Units or {}
+        local hitUnit = nil
+        for _, entry in ipairs(pulledUnits) do
+            local uName = type(entry) == "table" and entry.Unit or (type(entry) == "string" and entry or nil)
+            if uName and targetSet[uName] then
+                hitUnit = uName
+                SUMMON.TargetHits = SUMMON.TargetHits + 1
+                SUMMON.LastHit = uName
+            end
+        end
+
+        if hitUnit then
+            if WindUI and WindUI.Notify then
+                WindUI:Notify({
+                    Title = "Summon ได้ตัวเป้าหมายแล้ว!",
+                    Content = string.format("สุ่มได้ %s จากตู้ %s!", hitUnit, b.Title or b.Id),
+                    Duration = 6,
+                })
+            end
+            if Config.SummonStopWhenObtained then
+                Config.AutoSummon = false
+                SaveConfig()
+                pcall(function()
+                    if SummonAutoToggleRef and SummonAutoToggleRef.Set then
+                        SummonAutoToggleRef:Set(false)
+                    end
+                end)
+                SUMMON.Status = string.format("ได้ตัวเป้าหมายแล้ว (%s) — หยุดสุ่มอัตโนมัติ!", hitUnit)
+                return true, SUMMON.Status
+            end
+        end
+
+        SUMMON.Status = string.format("สุ่ม %s x%d สำเร็จ (รวม %d โรล | ได้เป้าหมาย %d)", b.Title or b.Id, count, SUMMON.TotalRolls, SUMMON.TargetHits)
+        return true, SUMMON.Status
+    end
+
+    local SummonTab = Window:Tab({
+        Title = "Summon",
+        Desc = "สุ่มตัวละครอัตโนมัติ (เช็คตัวเข้าตู้ Featured ก่อนสุ่ม)",
+        Icon = "solar:stars-minimalistic-bold",
+        IconColor = Color3.fromHex("#A855F7"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    local SummonStatusParagraph = SummonTab:Paragraph({
+        Title = "Auto Summon: ปิดใช้งาน (Idle)",
+        Desc = "กำลังโหลดข้อมูลตู้สุ่ม...",
+    })
+
+    local function UpdateSummonStatusUI()
+        if not SummonStatusParagraph then return end
+        local bannerId, b, tier, count, paid = GetEffectiveSummonParams()
+        local activeFeatured, nextAt, isRotating = GetActiveFeaturedInfo(bannerId)
+        local featText = #activeFeatured > 0 and table.concat(activeFeatured, ", ") or "-"
+        local rotText = ""
+        if isRotating and nextAt then
+            rotText = " (" .. FormatCountdownMMSS(nextAt - Workspace:GetServerTimeNow()) .. ")"
+        end
+
+        local currencyName, totalCost = "StarShard", 0
+        if SummonConfig and SummonConfig.GetCost and b then
+            currencyName, totalCost = SummonConfig.GetCost(b, tier, count, paid)
+        end
+        local bal = GetSummonBalance(currencyName)
+        local pityVal = (SUMMON.State and SUMMON.State.Pities and SUMMON.State.Pities[bannerId]) or 0
+        local targets = NormalizeTargetList(Config.SummonTargetUnits)
+        local targetText = #targets > 0 and table.concat(targets, ", ") or "ยังไม่เลือก"
+
+        pcall(function()
+            SummonStatusParagraph:SetTitle("Auto Summon [" .. (Config.AutoSummon and "ON" or "OFF") .. "] • " .. tostring(SUMMON.Status))
+            SummonStatusParagraph:SetDesc(string.format(
+                "ตู้: %s | Featured ตอนนี้: %s%s\nตัวที่เลือก: %s\nสกุลเงิน: %s (%d / ใช้ %d ต่อรอบ x%d) | Pity: %d | รวมสุ่ม: %d (ได้เป้า: %d)",
+                (b and b.Title) or bannerId,
+                featText,
+                rotText,
+                targetText,
+                tostring(currencyName),
+                bal,
+                totalCost,
+                count,
+                pityVal,
+                SUMMON.TotalRolls,
+                SUMMON.TargetHits
+            ))
+        end)
+    end
+
+    SummonTab:Section({ Title = "Banner & Target (เลือกตู้และตัวเป้าหมาย)", Icon = "solar:stars-minimalistic-bold" })
+
+    SummonAutoToggleRef = SummonTab:Toggle({
+        Title = "Auto Summon (สุ่มเฉพาะเมื่อตัวที่เลือกเข้าตู้)",
+        Desc = "จะสุ่มให้เฉพาะตอนที่ตัวที่เลือกเป็น Featured อยู่ในตู้เท่านั้น ถ้ายังไม่เข้าตู้จะรออัตโนมัติ",
+        Value = Config.AutoSummon == true,
+        Callback = function(value)
+            Config.AutoSummon = value
+            SaveConfig()
+            SUMMON.Status = value and "เปิดใช้งาน — กำลังเช็คตู้ Featured..." or "ปิดใช้งาน (Idle)"
+            UpdateSummonStatusUI()
+        end,
+    })
+
+    local SummonTargetDropdown = nil
+
+    SummonTab:Dropdown({
+        Title = "เลือกตู้สุ่ม (Select Banner)",
+        Desc = "Eclipse = เปลี่ยนตัว Featured ทุก 15 นาที | Starfall = ตู้หลัก 3 ตัว Featured",
+        Multi = false,
+        Values = GetAllBannerIds(),
+        Value = Config.SummonBanner or "Eclipse",
+        Callback = function(selected)
+            if type(selected) == "string" and selected ~= "" then
+                Config.SummonBanner = selected
+                local pool = GetBannerFeaturedPool(selected)
+                local poolSet = {}
+                for _, u in ipairs(pool) do poolSet[u] = true end
+                local kept = {}
+                for _, u in ipairs(NormalizeTargetList(Config.SummonTargetUnits)) do
+                    if poolSet[u] then table.insert(kept, u) end
+                end
+                Config.SummonTargetUnits = kept
+                SaveConfig()
+                pcall(function()
+                    if SummonTargetDropdown and SummonTargetDropdown.Refresh then
+                        SummonTargetDropdown:Refresh(pool)
+                    end
+                end)
+                UpdateSummonStatusUI()
+            end
+        end,
+    })
+
+    SummonTargetDropdown = SummonTab:Dropdown({
+        Title = "เลือกตัวที่ต้องการสุ่ม (Target Featured Units)",
+        Desc = "เลือกได้หลายตัว — สคริปต์จะไม่สุ่มเด็ดขาดถ้าตัวที่เลือกยังไม่เข้า Featured ของตู้",
+        Multi = true,
+        Values = GetBannerFeaturedPool(Config.SummonBanner or "Eclipse"),
+        Value = Config.SummonTargetUnits,
+        Callback = function(val)
+            Config.SummonTargetUnits = NormalizeTargetList(val)
+            SaveConfig()
+            UpdateSummonStatusUI()
+        end,
+    })
+
+    SummonTab:Section({ Title = "Roll Settings (ตั้งค่าการสุ่ม)", Icon = "solar:settings-bold" })
+
+    SummonTab:Dropdown({
+        Title = "จำนวนสุ่มต่อครั้ง (Roll Count)",
+        Desc = "เลือกจำนวนโรลต่อรอบ (x1 / x10 / x50) — ถ้าใช้ Starfall แบบ Paid ระบบจะใช้ x10 อัตโนมัติ",
+        Multi = false,
+        Values = { "1", "10", "50" },
+        Value = tostring(Config.SummonCount or 10),
+        Callback = function(val)
+            local n = tonumber(val)
+            if n == 1 or n == 10 or n == 50 then
+                Config.SummonCount = n
+                SaveConfig()
+                UpdateSummonStatusUI()
+            end
+        end,
+    })
+
+    SummonTab:Dropdown({
+        Title = "ระดับตู้ Starfall (Starfall Tier)",
+        Desc = "ใช้เฉพาะตู้ Starfall แบบไม่ใช้ Paid (Normal / Gold / Diamond)",
+        Multi = false,
+        Values = { "Normal", "Gold", "Diamond" },
+        Value = Config.SummonTier or "Normal",
+        Callback = function(val)
+            if val == "Normal" or val == "Gold" or val == "Diamond" then
+                Config.SummonTier = val
+                SaveConfig()
+                UpdateSummonStatusUI()
+            end
+        end,
+    })
+
+    SummonTab:Toggle({
+        Title = "ใช้สกุลเงิน Paid (Universal Shard / Golden Seal)",
+        Desc = "เปิด = ใช้ Universal Shard (Starfall) หรือ Golden Seal (Eclipse) | ปิด = ใช้ StarShard / Essence",
+        Value = Config.SummonUsePaid == true,
+        Callback = function(value)
+            Config.SummonUsePaid = value
+            SaveConfig()
+            UpdateSummonStatusUI()
+        end,
+    })
+
+    SummonTab:Toggle({
+        Title = "หยุดสุ่มอัตโนมัติเมื่อได้ตัวที่เลือก (Stop When Obtained)",
+        Desc = "ปิด Auto Summon และแจ้งเตือนทันทีที่สุ่มได้ตัวเป้าหมาย",
+        Value = Config.SummonStopWhenObtained ~= false,
+        Callback = function(value)
+            Config.SummonStopWhenObtained = value
+            SaveConfig()
+        end,
+    })
+
+    SummonTab:Button({
+        Title = "สุ่ม 1 รอบเดี๋ยวนี้ (Roll Once — เช็คตู้ก่อน)",
+        Desc = "ทดสอบสุ่ม 1 รอบทันที (ยังคงเช็คว่าตัวที่เลือกเข้า Featured อยู่แล้วก่อนสุ่ม)",
+        Callback = function()
+            task.spawn(function()
+                local ok, msg = TrySummonOnce()
+                UpdateSummonStatusUI()
+                if WindUI and WindUI.Notify then
+                    WindUI:Notify({
+                        Title = ok and "Summon สำเร็จ" or "ยังไม่สุ่ม",
+                        Content = tostring(msg),
+                        Duration = 3,
+                    })
+                end
+            end)
+        end,
+    })
+
+    task.wait(2)
+    pcall(RefreshSummonState, true)
+    while true do
+        if Config.AutoSummon then
+            pcall(TrySummonOnce)
+        else
+            pcall(RefreshSummonState, false)
+        end
+        pcall(UpdateSummonStatusUI)
+        task.wait(0.8)
+    end
+end)
 
 -- Force Select Home Tab to ensure UI renders immediately on autoexec
 
