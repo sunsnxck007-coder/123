@@ -4662,7 +4662,8 @@ local function EquipBestTeam()
 
 end
 
--- Check first that all slots (TeamCap / 4) are equipped with playable best units before allowing dungeon entry.
+-- Always invoke SetTeam with GetTeamCap() (4 on normal accounts, 5 with ExtraUnit)
+-- because the server's in-memory DungeonParty team is empty until SetTeam is called in this session.
 local function EnsureBestTeamReady()
 
     local targetCount = GetTeamCap()
@@ -4671,28 +4672,27 @@ local function EnsureBestTeamReady()
 
     if #topIds < targetCount then
 
-        return false, #topIds, topIds
+        return false, #topIds, topIds, targetCount
 
     end
 
-    -- Check real server-synced team first (PlayerData[TowerConfig.DataName].Team).
-    local serverTeam = GetServerEquippedTeam()
-
-    if type(serverTeam) == "table" and #serverTeam >= targetCount and IsSameTeamIds(serverTeam, topIds) then
-
-        return true, #serverTeam, topIds
-
-    end
-
-    local ok = SetTeam(topIds)
+    local ok, res = SetTeam(topIds)
 
     if not ok then
 
-        return false, 0, topIds
+        return false, 0, topIds, targetCount
 
     end
 
-    return true, #topIds, topIds
+    local acceptedCount = (type(res) == "table" and tonumber(res.Count)) or #topIds
+
+    if acceptedCount < targetCount then
+
+        return false, acceptedCount, topIds, targetCount
+
+    end
+
+    return true, acceptedCount, topIds, targetCount
 
 end
 
@@ -5111,17 +5111,19 @@ local function StepAutoDoubleDungeon()
 
     if Config.AutoEquipBestTeam then
 
-        local teamReady, teamCount = EnsureBestTeamReady()
+        local teamReady, teamCount, _, teamCap = EnsureBestTeamReady()
 
         if not teamReady then
 
-            DungeonEngineStatus = string.format("ทีมยังไม่ครบ 4 ตัว (%d/4) — รอใส่ให้ครบก่อนลงดันเจี้ยน...", tonumber(teamCount) or 0)
+            local cap = teamCap or GetTeamCap()
+
+            DungeonEngineStatus = string.format("ทีมยังไม่ครบ %d ตัว (%d/%d) — รอใส่ให้ครบก่อนลงดันเจี้ยน...", cap, tonumber(teamCount) or 0, cap)
 
             return
 
         end
 
-        task.wait(0.2)
+        task.wait(0.65)
 
     end
 
@@ -5143,11 +5145,45 @@ local function StepAutoDoubleDungeon()
 
 
 
-    local okOpen, resOpen = pcall(function()
+    local okOpen, resOpen = false, nil
 
-        return Remotes.Get("DungeonParty", "Open"):Invoke("Double Dugeons")
+    for attempt = 1, 2 do
 
-    end)
+        okOpen, resOpen = pcall(function()
+
+            return Remotes.Get("DungeonParty", "Open"):Invoke("Double Dugeons")
+
+        end)
+
+        if okOpen and type(resOpen) == "table" then
+
+            if resOpen.Success then break end
+
+            local msg = tostring(resOpen.Message or resOpen.Reason or "")
+
+            if msg:find("already in a party", 1, true) or msg == "Busy" or msg == "CantNow" then
+
+                ExitCurrentDungeon()
+
+                task.wait(0.7)
+
+            elseif msg:find("Slow down", 1, true) then
+
+                task.wait(0.7)
+
+            else
+
+                break
+
+            end
+
+        else
+
+            break
+
+        end
+
+    end
 
 
 
@@ -7275,17 +7311,19 @@ DungeonTab:Button({
 
             if Config.AutoEquipBestTeam then
 
-                local teamReady, teamCount = EnsureBestTeamReady()
+                local teamReady, teamCount, _, teamCap = EnsureBestTeamReady()
 
                 if not teamReady then
+
+                    local cap = teamCap or GetTeamCap()
 
                     if WindUI and WindUI.Notify then
 
                         WindUI:Notify({
 
-                            Title = "ทีมยังไม่ครบ 4 ตัว",
+                            Title = string.format("ทีมยังไม่ครบ %d ตัว", cap),
 
-                            Content = string.format("ใส่ตัวละครได้ %d/4 ตัว — ต้องใส่ครบ 4 ตัวก่อนลง Double Dugeons", tonumber(teamCount) or 0),
+                            Content = string.format("ใส่ตัวละครได้ %d/%d ตัว — ต้องใส่ครบ %d ตัวก่อนลง Double Dugeons", tonumber(teamCount) or 0, cap, cap),
 
                             Duration = 4
 
@@ -7297,7 +7335,7 @@ DungeonTab:Button({
 
                 end
 
-                task.wait(0.2)
+                task.wait(0.65)
 
             end
 
@@ -7309,11 +7347,45 @@ DungeonTab:Button({
 
             end
 
-            local okOpen, resOpen = pcall(function()
+            local okOpen, resOpen = false, nil
 
-                return Remotes.Get("DungeonParty", "Open"):Invoke("Double Dugeons")
+            for attempt = 1, 2 do
 
-            end)
+                okOpen, resOpen = pcall(function()
+
+                    return Remotes.Get("DungeonParty", "Open"):Invoke("Double Dugeons")
+
+                end)
+
+                if okOpen and type(resOpen) == "table" then
+
+                    if resOpen.Success then break end
+
+                    local msg = tostring(resOpen.Message or resOpen.Reason or "")
+
+                    if msg:find("already in a party", 1, true) or msg == "Busy" or msg == "CantNow" then
+
+                        ExitCurrentDungeon()
+
+                        task.wait(0.7)
+
+                    elseif msg:find("Slow down", 1, true) then
+
+                        task.wait(0.7)
+
+                    else
+
+                        break
+
+                    end
+
+                else
+
+                    break
+
+                end
+
+            end
 
             if okOpen and type(resOpen) == "table" and resOpen.Success then
 
@@ -8185,9 +8257,10 @@ local function ICStartRun()
     local teamOk = false
 
     if Config.AutoEquipBestTeam and EnsureBestTeamReady then
-        local okReady, countOrErr, readyIds = EnsureBestTeamReady()
+        local okReady, countOrErr, readyIds, teamCap = EnsureBestTeamReady()
         if not okReady then
-            return false, string.format("ทีมยังไม่ครบ 4 ตัว (%d/4) — ใส่ให้ครบ 4 ตัวก่อนลงปราสาท", tonumber(countOrErr) or 0)
+            local cap = teamCap or (GetTeamCap and GetTeamCap()) or 4
+            return false, string.format("ทีมยังไม่ครบ %d ตัว (%d/%d) — ใส่ให้ครบก่อนลงปราสาท", cap, tonumber(countOrErr) or 0, cap)
         end
         ids = readyIds
         teamOk = true
@@ -8217,7 +8290,14 @@ local function ICStartRun()
                 local okOpen, result = ICInvoke("DungeonParty", "Open", towerName)
                 if okOpen and type(result) == "table" then
                     openResult = result
-                    if result.Success or result.Message ~= "Slow down!" then break end
+                    local msg = tostring(result.Message or "")
+                    if result.Success then break end
+                    if msg:find("already in a party", 1, true) or msg == "Busy" then
+                        ICFire("DungeonParty", "Leave")
+                        task.wait(0.7)
+                    elseif msg ~= "Slow down!" then
+                        break
+                    end
                 elseif okOpen then
                     openResult = nil
                     break
