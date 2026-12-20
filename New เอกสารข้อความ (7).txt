@@ -788,7 +788,15 @@ getgenv().AnimePackFarmConfig = getgenv().AnimePackFarmConfig or {
 
     SummonUsePaid = false,
 
-    SummonStopWhenObtained = true
+    SummonStopWhenObtained = true,
+
+    -- Auto Buy Unit Shop (Divinity & Above via Essence / Golden Seal)
+
+    AutoBuyShopUnit = false,
+
+    ShopUnitCurrencyMode = "EssenceFirst",
+
+    ShopUnitMinRarity = "Divinity"
 
 }
 
@@ -1217,7 +1225,15 @@ local function SaveConfig()
 
             SummonUsePaid = Config.SummonUsePaid == true,
 
-            SummonStopWhenObtained = Config.SummonStopWhenObtained ~= false
+            SummonStopWhenObtained = Config.SummonStopWhenObtained ~= false,
+
+            -- Auto Buy Unit Shop (Divinity & Above)
+
+            AutoBuyShopUnit = Config.AutoBuyShopUnit == true,
+
+            ShopUnitCurrencyMode = Config.ShopUnitCurrencyMode or "EssenceFirst",
+
+            ShopUnitMinRarity = Config.ShopUnitMinRarity or "Divinity"
 
         }
 
@@ -1477,6 +1493,26 @@ local function LoadConfig()
                 if type(data.SummonUsePaid) == "boolean" then Config.SummonUsePaid = data.SummonUsePaid end
 
                 if type(data.SummonStopWhenObtained) == "boolean" then Config.SummonStopWhenObtained = data.SummonStopWhenObtained end
+
+                -- Auto Buy Unit Shop (Divinity & Above)
+
+                if type(data.AutoBuyShopUnit) == "boolean" then Config.AutoBuyShopUnit = data.AutoBuyShopUnit end
+
+                if type(data.ShopUnitCurrencyMode) == "string" and (
+                    data.ShopUnitCurrencyMode == "EssenceFirst"
+                    or data.ShopUnitCurrencyMode == "SealFirst"
+                    or data.ShopUnitCurrencyMode == "EssenceOnly"
+                    or data.ShopUnitCurrencyMode == "SealOnly"
+                ) then
+                    Config.ShopUnitCurrencyMode = data.ShopUnitCurrencyMode
+                end
+
+                if type(data.ShopUnitMinRarity) == "string" and (
+                    data.ShopUnitMinRarity == "Divinity"
+                    or data.ShopUnitMinRarity == "Above All"
+                ) then
+                    Config.ShopUnitMinRarity = data.ShopUnitMinRarity
+                end
 
             end
 
@@ -10346,6 +10382,775 @@ task.spawn(function()
         end
         pcall(UpdateSummonStatusUI)
         task.wait(0.8)
+    end
+end)
+
+-- ============================================================================
+-- AUTO BUY UNIT SHOP (ESSENCE / GOLDEN SEAL — DIVINITY & ABOVE)
+-- ============================================================================
+task.spawn(function()
+    local myShopRunId = (getgenv()._AnimePackShopRunId or 0) + 1
+    getgenv()._AnimePackShopRunId = myShopRunId
+    local shopConns = {}
+    if type(getgenv()._AnimePackShopCleanup) == "function" then
+        pcall(getgenv()._AnimePackShopCleanup)
+    end
+    getgenv()._AnimePackShopCleanup = function()
+        for _, c in ipairs(shopConns) do
+            pcall(function()
+                if type(c) == "function" then
+                    c()
+                elseif c and c.Disconnect then
+                    c:Disconnect()
+                end
+            end)
+        end
+        table.clear(shopConns)
+    end
+    local RobuxShopConfig = nil
+    pcall(function()
+        RobuxShopConfig = require(ReplicatedStorage.Shared.Configs.RobuxShopConfig)
+    end)
+
+    local DungeonShopConfig = nil
+    pcall(function()
+        local cfgMod = ReplicatedStorage.Shared.Configs:FindFirstChild("DungeonShopConfig")
+        if cfgMod then
+            DungeonShopConfig = require(cfgMod)
+        end
+    end)
+
+    -- Pick whichever shop config provides Rotation in the current place (Lobby = RobuxShopConfig, Valley/Dungeon = DungeonShopConfig)
+    local ShopCfg = nil
+    if type(RobuxShopConfig) == "table" and type(RobuxShopConfig.RotationCycle) == "function" and type(RobuxShopConfig.GetRotation) == "function" then
+        ShopCfg = RobuxShopConfig
+    elseif type(DungeonShopConfig) == "table" and type(DungeonShopConfig.RotationCycle) == "function" and type(DungeonShopConfig.GetRotation) == "function" then
+        ShopCfg = DungeonShopConfig
+    else
+        ShopCfg = RobuxShopConfig or DungeonShopConfig
+    end
+
+    local MarketUtil = nil
+    pcall(function()
+        MarketUtil = require(ReplicatedStorage.Shared.Utilities.MarketUtil)
+    end)
+
+    local setThreadIdentity = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    local function EnsureHighIdentity()
+        if type(setThreadIdentity) == "function" then
+            pcall(setThreadIdentity, 8)
+        end
+    end
+
+    local SHOP_RARITY_RANKS = {
+        Common = 1,
+        Uncommon = 2,
+        Rare = 3,
+        Epic = 4,
+        Legendary = 5,
+        Mythical = 6,
+        Cosmic = 7,
+        Divine = 8,
+        Omniversal = 9,
+        Eternal = 10,
+        Primordial = 11,
+        Exclusive = 12,
+        Godlike = 13,
+        Absolute = 14,
+        ["???"] = 15,
+        Immortal = 16,
+        Supreme = 17,
+        Divinity = 18,
+        ["Above All"] = 19,
+    }
+
+    -- Extend dynamically from ShopCfg.Rotation.RarityOrder if future rarities are added
+    if ShopCfg and type(ShopCfg.Rotation) == "table" and type(ShopCfg.Rotation.RarityOrder) == "table" then
+        local baseOffset = 9
+        for idx, rName in ipairs(ShopCfg.Rotation.RarityOrder) do
+            if type(rName) == "string" and not SHOP_RARITY_RANKS[rName] then
+                SHOP_RARITY_RANKS[rName] = baseOffset + idx
+            end
+        end
+    end
+
+    local ROBUX_PER_ESSENCE = (ShopCfg and type(ShopCfg.Essence) == "table" and tonumber(ShopCfg.Essence.Robux)) or 40
+
+    local SHOP = {
+        Busy = false,
+        LastAttemptAt = 0,
+        TotalBought = 0,
+        LastBought = "-",
+        Status = "ปิดใช้งาน (Idle)",
+        BoughtKeys = {},
+        EssenceCostCache = {},
+        CooldownUntil = {},
+    }
+
+    local CURRENCY_LABEL_TO_MODE = {
+        ["Auto (Essence ก่อน -> Golden Seal)"] = "EssenceFirst",
+        ["Auto (Golden Seal ก่อน -> Essence)"] = "SealFirst",
+        ["Essence เท่านั้น"] = "EssenceOnly",
+        ["Golden Seal เท่านั้น"] = "SealOnly",
+    }
+
+    local CURRENCY_MODE_TO_LABEL = {
+        EssenceFirst = "Auto (Essence ก่อน -> Golden Seal)",
+        SealFirst = "Auto (Golden Seal ก่อน -> Essence)",
+        EssenceOnly = "Essence เท่านั้น",
+        SealOnly = "Golden Seal เท่านั้น",
+    }
+
+    local RARITY_LABEL_TO_KEY = {
+        ["Divinity ขึ้นไป (Divinity & Above All)"] = "Divinity",
+        ["เฉพาะ Above All"] = "Above All",
+    }
+
+    local RARITY_KEY_TO_LABEL = {
+        Divinity = "Divinity ขึ้นไป (Divinity & Above All)",
+        ["Above All"] = "เฉพาะ Above All",
+    }
+
+    local function GetNow()
+        return Workspace:GetServerTimeNow()
+    end
+
+    local function FormatShopDuration(sec)
+        local s = math.max(0, math.ceil(tonumber(sec) or 0))
+        local h = math.floor(s / 3600)
+        local m = math.floor((s % 3600) / 60)
+        if h > 0 then
+            return string.format("%dh %02dm", h, m)
+        end
+        return string.format("%dm %02ds", m, s % 60)
+    end
+
+    local function GetShopRarityRank(rarityName)
+        if type(rarityName) ~= "string" then return 0 end
+        return SHOP_RARITY_RANKS[rarityName] or 0
+    end
+
+    local function IsEligibleShopRarity(rarityName)
+        local minKey = Config.ShopUnitMinRarity or "Divinity"
+        local minRank = GetShopRarityRank(minKey)
+        if minRank < 18 then minRank = 18 end -- Safety floor: never below Divinity
+        return GetShopRarityRank(rarityName) >= minRank
+    end
+
+    local function GetEssenceCount()
+        if not LocalPlayer then return 0 end
+        return math.max(0, math.floor(tonumber(LocalPlayer:GetAttribute("EssenceCount")) or 0))
+    end
+
+    local function GetGoldenSealCount()
+        if not LocalPlayer then return 0 end
+        local raw = math.max(0, math.floor(tonumber(LocalPlayer:GetAttribute("GoldenSealCount")) or 0))
+        if CosmeticUtil and type(CosmeticUtil.ShownSeals) == "function" then
+            local ok, shown = pcall(CosmeticUtil.ShownSeals, LocalPlayer, raw)
+            if ok and type(shown) == "number" then
+                return math.max(0, math.floor(shown))
+            end
+        end
+        local debt = math.max(0, math.floor(tonumber(LocalPlayer:GetAttribute("SealDebt")) or 0))
+        return math.max(0, raw - debt)
+    end
+
+    local function GetMonetizationData()
+        if not PlayerData or type(PlayerData.Get) ~= "function" then return nil end
+        local ok, mon = pcall(PlayerData.Get, "Monetization")
+        if ok and type(mon) == "table" then
+            return mon
+        end
+        return nil
+    end
+
+    local function ComputeRollingDailyState(timestamps, limit, windowSec, now)
+        local active = {}
+        if type(timestamps) == "table" then
+            for _, ts in ipairs(timestamps) do
+                local n = tonumber(ts)
+                if n and (now - n) < windowSec then
+                    table.insert(active, n)
+                end
+            end
+        end
+        table.sort(active)
+        local used = #active
+        if used >= limit and active[1] then
+            return used, limit, math.max(0, (active[1] + windowSec) - now)
+        end
+        return used, limit, 0
+    end
+
+    local function GetEssenceDailyInfo(now)
+        local mon = GetMonetizationData()
+        local limit = (ShopCfg and type(ShopCfg.EssenceDailyLimit) == "table" and tonumber(ShopCfg.EssenceDailyLimit.Count))
+            or (ShopCfg and type(ShopCfg.Essence) == "table" and tonumber(ShopCfg.Essence.Count))
+            or 2
+        local windowSec = (ShopCfg and type(ShopCfg.EssenceDailyLimit) == "table" and tonumber(ShopCfg.EssenceDailyLimit.Seconds))
+            or (ShopCfg and type(ShopCfg.Essence) == "table" and tonumber(ShopCfg.Essence.Seconds))
+            or 86400
+
+        if ShopCfg and type(ShopCfg.GetEssenceDailyState) == "function" then
+            local ok, usedTbl, waitSec = pcall(ShopCfg.GetEssenceDailyState, mon, now)
+            if ok then
+                local usedCount = type(usedTbl) == "table" and #usedTbl or (tonumber(usedTbl) or 0)
+                return usedCount, limit, tonumber(waitSec) or 0
+            end
+        end
+
+        return ComputeRollingDailyState(mon and mon.EssenceBuys, limit, windowSec, now)
+    end
+
+    local function GetSealDailyInfo(now)
+        local mon = GetMonetizationData()
+        local limit = (ShopCfg and type(ShopCfg.SealDailyLimit) == "table" and tonumber(ShopCfg.SealDailyLimit.Count)) or 6
+        local windowSec = (ShopCfg and type(ShopCfg.SealDailyLimit) == "table" and tonumber(ShopCfg.SealDailyLimit.Seconds)) or 86400
+
+        if ShopCfg and type(ShopCfg.GetSealDailyState) == "function" then
+            local ok, usedTbl, waitSec = pcall(ShopCfg.GetSealDailyState, mon, now)
+            if ok then
+                local usedCount = type(usedTbl) == "table" and #usedTbl or (tonumber(usedTbl) or 0)
+                return usedCount, limit, tonumber(waitSec) or 0
+            end
+        end
+
+        return ComputeRollingDailyState(mon and mon.SealBuys, limit, windowSec, now)
+    end
+
+    local function IsAlreadyPaidForStockKey(unitName, stockKey)
+        if SHOP.BoughtKeys[stockKey] then
+            return true
+        end
+        local mon = GetMonetizationData()
+        local paidMap = mon and mon.PaidWithUnits
+        if type(paidMap) == "table" then
+            local recorded = paidMap[unitName]
+            if type(recorded) == "string" and string.sub(recorded, 1, #stockKey) == stockKey then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function GetEssenceCostForProduct(productId)
+        if not productId then return nil end
+        if SHOP.EssenceCostCache[productId] then
+            return SHOP.EssenceCostCache[productId]
+        end
+        if MarketUtil and type(MarketUtil.GetProductInfo) == "function" then
+            local ok, info = pcall(MarketUtil.GetProductInfo, productId, Enum.InfoType.Product)
+            if ok and type(info) == "table" then
+                local robux = tonumber(info.UserBasePriceInRobux) or tonumber(info.PriceInRobux)
+                if robux and robux > 0 then
+                    local cost = math.max(1, math.ceil(robux / ROBUX_PER_ESSENCE))
+                    SHOP.EssenceCostCache[productId] = cost
+                    return cost
+                end
+            end
+        end
+        return nil
+    end
+
+    local function CollectEligibleShopUnits(now)
+        local list = {}
+        if type(ShopCfg) ~= "table"
+            or type(ShopCfg.RotationCycle) ~= "function"
+            or type(ShopCfg.GetRotation) ~= "function"
+            or type(ShopCfg.RotationStockKey) ~= "function"
+            or type(ShopCfg.RotationStock) ~= "function"
+            or not ServerData then
+            return list, 0, nil, false
+        end
+
+        local okCycle, cycle = pcall(ShopCfg.RotationCycle, now)
+        if not okCycle or type(cycle) ~= "number" then
+            return list, 0, nil, false
+        end
+
+        local endsAt = nil
+        if type(ShopCfg.RotationEndsAt) == "function" then
+            local okEnd, resEnd = pcall(ShopCfg.RotationEndsAt, cycle)
+            if okEnd and type(resEnd) == "number" then
+                endsAt = resEnd
+            end
+        end
+
+        local dataKey = (type(ShopCfg.ExclusiveStock) == "table" and ShopCfg.ExclusiveStock.DataKey) or "ExclusiveStock"
+        local stockMap = nil
+        pcall(function()
+            stockMap = ServerData.Get(dataKey)
+        end)
+
+        local seenUnit = {}
+
+        local function addCandidate(unitName, stockKey, maxStock, isAdmin)
+            if type(unitName) ~= "string" or type(stockKey) ~= "string" or seenUnit[unitName] then return end
+            local offer = (type(ShopCfg.ExclusiveUnits) == "table" and ShopCfg.ExclusiveUnits[unitName])
+                or (type(ShopCfg.Offers) == "table" and ShopCfg.Offers[unitName])
+                or (type(RobuxShopConfig) == "table" and type(RobuxShopConfig.ExclusiveUnits) == "table" and RobuxShopConfig.ExclusiveUnits[unitName])
+                or nil
+            if type(offer) ~= "table" then return end
+
+            local productId = type(ShopCfg.ValidId) == "function" and ShopCfg.ValidId(offer.ProductId) or tonumber(offer.ProductId)
+            if not productId or productId <= 0 then return end
+
+            local charInfo = CharacterConfig and type(CharacterConfig.Get) == "function" and CharacterConfig.Get(unitName) or nil
+            local rarity = (charInfo and charInfo.Rarity) or (type(ShopCfg.RotationRarity) == "function" and ShopCfg.RotationRarity(unitName))
+            if not IsEligibleShopRarity(rarity) then return end
+
+            seenUnit[unitName] = true
+            local sold = (type(stockMap) == "table" and tonumber(stockMap[stockKey])) or 0
+            local remaining = maxStock and math.max(0, maxStock - sold) or math.huge
+            local bought = IsAlreadyPaidForStockKey(unitName, stockKey)
+
+            table.insert(list, {
+                Unit = unitName,
+                DisplayName = (CharacterConfig and type(CharacterConfig.GetDisplayName) == "function" and CharacterConfig.GetDisplayName(unitName)) or unitName,
+                Rarity = rarity,
+                RarityRank = GetShopRarityRank(rarity),
+                ProductId = productId,
+                StockKey = stockKey,
+                MaxStock = maxStock,
+                Remaining = remaining,
+                Bought = bought,
+                IsAdmin = isAdmin == true,
+            })
+        end
+
+        -- 1. Current rotation units
+        local okRot, rotUnits = pcall(ShopCfg.GetRotation, cycle)
+        if okRot and type(rotUnits) == "table" then
+            for _, unitName in ipairs(rotUnits) do
+                local okKey, sKey = pcall(ShopCfg.RotationStockKey, unitName, cycle)
+                local okMax, maxS = pcall(ShopCfg.RotationStock, unitName)
+                if okKey and type(sKey) == "string" then
+                    addCandidate(unitName, sKey, okMax and tonumber(maxS) or nil, false)
+                end
+            end
+        end
+
+        -- 2. Admin Restock unit (if active)
+        if type(ShopCfg.GetAdminRestock) == "function" and type(ShopCfg.AdminRestockKey) == "function" then
+            local okAdm, adm = pcall(ShopCfg.GetAdminRestock)
+            if okAdm and type(adm) == "table" and type(adm.Unit) == "string" then
+                local okKey, aKey = pcall(ShopCfg.AdminRestockKey, adm)
+                local aMax = tonumber(adm.Stock)
+                if okKey and type(aKey) == "string" and not seenUnit[adm.Unit] then
+                    addCandidate(adm.Unit, aKey, aMax, true)
+                end
+            end
+        end
+
+        -- Prioritize higher rarity first (e.g. Above All before Divinity)
+        table.sort(list, function(a, b)
+            if a.RarityRank ~= b.RarityRank then
+                return a.RarityRank > b.RarityRank
+            end
+            return a.Unit < b.Unit
+        end)
+
+        return list, cycle, endsAt, true
+    end
+
+    local function GetPaymentOrder()
+        local mode = Config.ShopUnitCurrencyMode or "EssenceFirst"
+        if mode == "SealFirst" then
+            return { "Seal", "Essence" }
+        elseif mode == "EssenceOnly" then
+            return { "Essence" }
+        elseif mode == "SealOnly" then
+            return { "Seal" }
+        end
+        return { "Essence", "Seal" }
+    end
+
+    local function PurchaseUnitWithMethod(entry, method, now)
+        if not Remotes then return false, "NoRemotes", nil end
+
+        if method == "Essence" then
+            local _, _, waitSec = GetEssenceDailyInfo(now)
+            if waitSec > 0 then
+                return false, "DailyLimit", waitSec
+            end
+
+            local cost = GetEssenceCostForProduct(entry.ProductId)
+            local bal = GetEssenceCount()
+            if cost and bal < cost then
+                return false, "NotEnough", cost
+            end
+
+            local expected = cost or 1
+            local ok, res = pcall(function()
+                return Remotes.Get("Monetization", "BuyWithEssence"):Invoke({
+                    ProductId = entry.ProductId,
+                    Expected = expected,
+                })
+            end)
+
+            if ok and type(res) == "table" and res.Reason == "Price" and type(res.Cost) == "number" then
+                SHOP.EssenceCostCache[entry.ProductId] = res.Cost
+                if GetEssenceCount() < res.Cost then
+                    return false, "NotEnough", res.Cost
+                end
+                ok, res = pcall(function()
+                    return Remotes.Get("Monetization", "BuyWithEssence"):Invoke({
+                        ProductId = entry.ProductId,
+                        Expected = res.Cost,
+                    })
+                end)
+            end
+
+            if ok and type(res) == "table" and res.Success then
+                return true, "Success", SHOP.EssenceCostCache[entry.ProductId] or expected
+            end
+            local reason = (ok and type(res) == "table" and res.Reason) or "Failed"
+            return false, reason, (ok and type(res) == "table" and (res.Cost or res.Left)) or nil
+
+        elseif method == "Seal" then
+            local _, _, waitSec = GetSealDailyInfo(now)
+            if waitSec > 0 then
+                return false, "SealLimit", waitSec
+            end
+
+            if GetGoldenSealCount() < 1 then
+                return false, "NotEnough", 1
+            end
+
+            local ok, res = pcall(function()
+                return Remotes.Get("Monetization", "BuyWithSeal"):Invoke(entry.ProductId)
+            end)
+
+            if ok and type(res) == "table" and res.Success then
+                return true, "Success", 1
+            end
+            local reason = (ok and type(res) == "table" and res.Reason) or "Failed"
+            return false, reason, (ok and type(res) == "table" and res.Left) or nil
+        end
+
+        return false, "UnknownMethod", nil
+    end
+
+    local ShopStatusParagraph = nil
+
+    local function UpdateShopStatusUI()
+        if not ShopStatusParagraph then return end
+        local now = GetNow()
+        local list, _, endsAt, shopSupported = CollectEligibleShopUnits(now)
+        local essCount = GetEssenceCount()
+        local sealCount = GetGoldenSealCount()
+        local essUsed, essLimit, essWait = GetEssenceDailyInfo(now)
+        local sealUsed, sealLimit, sealWait = GetSealDailyInfo(now)
+
+        local rotText = endsAt and FormatShopDuration(endsAt - now) or "-"
+        local essLimitText = essWait > 0 and ("เต็ม (รีเซ็ต " .. FormatShopDuration(essWait) .. ")") or string.format("%d/%d", essUsed, essLimit)
+        local sealLimitText = sealWait > 0 and ("เต็ม (รีเซ็ต " .. FormatShopDuration(sealWait) .. ")") or string.format("%d/%d", sealUsed, sealLimit)
+
+        local lines = {
+            string.format("Essence: %d (โควต้าวันนี้ %s) | Golden Seal: %d (โควต้าวันนี้ %s)", essCount, essLimitText, sealCount, sealLimitText),
+            string.format("เปลี่ยนรอบ Shop ใน: %s | ซื้อแล้วทั้งหมด: %d (ล่าสุด: %s)", rotText, SHOP.TotalBought, tostring(SHOP.LastBought)),
+        }
+
+        if not shopSupported then
+            table.insert(lines, "Unit Shop ใช้ได้เฉพาะในหน้าหลัก (Lobby) — แมพนี้ไม่มีระบบ Rotation Shop")
+        elseif #list == 0 then
+            table.insert(lines, "รอบนี้ไม่มี Unit ระดับที่เลือกใน Shop")
+        else
+            local unitParts = {}
+            for _, item in ipairs(list) do
+                local stockTag
+                if item.Bought then
+                    stockTag = "ซื้อแล้ว"
+                elseif item.Remaining <= 0 then
+                    stockTag = "SOLD OUT"
+                elseif item.MaxStock then
+                    stockTag = string.format("%d/%d", item.Remaining, item.MaxStock)
+                else
+                    stockTag = "มีของ"
+                end
+                local costTag = SHOP.EssenceCostCache[item.ProductId]
+                local costStr = costTag and (tostring(costTag) .. " Ess") or ""
+                local prefix = item.IsAdmin and "[ADMIN] " or ""
+                table.insert(unitParts, string.format("%s%s [%s] (%s%s)", prefix, item.DisplayName, item.Rarity, stockTag, costStr ~= "" and (", " .. costStr) or ""))
+            end
+            table.insert(lines, "เป้าหมายในร้าน: " .. table.concat(unitParts, " • "))
+        end
+
+        pcall(function()
+            EnsureHighIdentity()
+            ShopStatusParagraph:SetTitle("Auto Buy Unit Shop [" .. (Config.AutoBuyShopUnit and "ON" or "OFF") .. "] • " .. tostring(SHOP.Status))
+            ShopStatusParagraph:SetDesc(table.concat(lines, "\n"))
+        end)
+    end
+
+    local function TryBuyShopUnits(manual)
+        if SHOP.Busy then return false, "กำลังซื้ออยู่..." end
+        if not ShopCfg or not Remotes then
+            SHOP.Status = "ShopConfig/Remotes ไม่พร้อม"
+            return false, SHOP.Status
+        end
+
+        local nowClock = os.clock()
+        if not manual and (nowClock - SHOP.LastAttemptAt) < 1.2 then
+            return false, SHOP.Status
+        end
+
+        local now = GetNow()
+        local candidates, _, _, shopSupported = CollectEligibleShopUnits(now)
+        if not shopSupported then
+            SHOP.Status = "Unit Shop ใช้ได้เฉพาะในหน้าหลัก (Lobby)"
+            return false, SHOP.Status
+        end
+        if #candidates == 0 then
+            SHOP.Status = "ไม่มี Unit ระดับ " .. tostring(Config.ShopUnitMinRarity or "Divinity") .. "+ ในรอบนี้"
+            return false, SHOP.Status
+        end
+
+        local paymentOrder = GetPaymentOrder()
+        local boughtAny = false
+        local lastReasonMsg = nil
+        local hasStockTarget = false
+
+        SHOP.Busy = true
+        SHOP.LastAttemptAt = nowClock
+
+        for _, entry in ipairs(candidates) do
+            if not manual and not Config.AutoBuyShopUnit then
+                break
+            end
+
+            if not entry.Bought and entry.Remaining > 0 then
+                hasStockTarget = true
+                local skipUntil = SHOP.CooldownUntil[entry.StockKey] or 0
+                if manual or os.clock() >= skipUntil then
+                    -- Verify server still considers it in rotation
+                    local inRot = true
+                    if type(ShopCfg.InRotation) == "function" then
+                        local okIn, resIn = pcall(ShopCfg.InRotation, entry.Unit, now)
+                        if okIn then inRot = resIn == true end
+                    elseif type(ShopCfg.OnSale) == "function" then
+                        local okIn, resIn = pcall(ShopCfg.OnSale, entry.Unit, now)
+                        if okIn then inRot = resIn == true end
+                    end
+
+                    if inRot then
+                        for _, method in ipairs(paymentOrder) do
+                            local methodLabel = method == "Seal" and "Golden Seal" or "Essence"
+                            SHOP.Status = string.format("กำลังซื้อ %s [%s] ด้วย %s...", entry.DisplayName, entry.Rarity, methodLabel)
+                            UpdateShopStatusUI()
+
+                            local okBuy, reason, extra = PurchaseUnitWithMethod(entry, method, now)
+                            if okBuy then
+                                boughtAny = true
+                                SHOP.BoughtKeys[entry.StockKey] = true
+                                SHOP.TotalBought = SHOP.TotalBought + 1
+                                SHOP.LastBought = string.format("%s (%s)", entry.DisplayName, methodLabel)
+                                SHOP.Status = string.format("ซื้อ %s [%s] สำเร็จด้วย %s!", entry.DisplayName, entry.Rarity, methodLabel)
+                                if WindUI and WindUI.Notify then
+                                    pcall(function()
+                                        EnsureHighIdentity()
+                                        WindUI:Notify({
+                                            Title = "ซื้อ Unit ใน Shop สำเร็จ!",
+                                            Content = string.format("ซื้อ %s [%s] ด้วย %s (%s)", entry.DisplayName, entry.Rarity, methodLabel, tostring(extra or 1)),
+                                            Duration = 5,
+                                        })
+                                    end)
+                                end
+                                task.wait(0.35)
+                                break
+                            elseif reason == "Limited" or reason == "Owned" then
+                                SHOP.BoughtKeys[entry.StockKey] = true
+                                lastReasonMsg = string.format("%s ซื้อครบโควต้า 1 ตัว/รอบแล้ว", entry.DisplayName)
+                                break
+                            elseif reason == "SoldOut" then
+                                lastReasonMsg = string.format("%s หมดสต็อกแล้ว", entry.DisplayName)
+                                break
+                            elseif reason == "RobuxOnly" or reason == "NotSold" then
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 300
+                                lastReasonMsg = string.format("%s ซื้อด้วย %s ไม่ได้", entry.DisplayName, methodLabel)
+                            elseif reason == "DailyLimit" then
+                                lastReasonMsg = "Essence ครบโควต้า 2 ครั้ง/24ชม."
+                            elseif reason == "SealLimit" then
+                                lastReasonMsg = "Golden Seal ครบโควต้า 6 ครั้ง/24ชม."
+                            elseif reason == "NotEnough" then
+                                lastReasonMsg = string.format("%s ไม่พอ (%s)", methodLabel, tostring(extra or "?"))
+                            elseif reason == "Busy" then
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 2
+                                lastReasonMsg = "เซิร์ฟเวอร์กำลังประมวลผล รอสักครู่..."
+                            else
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 5
+                                lastReasonMsg = string.format("ซื้อ %s ไม่สำเร็จ (%s)", entry.DisplayName, tostring(reason))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        SHOP.Busy = false
+
+        if not boughtAny then
+            if not hasStockTarget then
+                SHOP.Status = "รอ Restock / รอบใหม่ (เป้าหมายหมดหรือซื้อครบแล้ว)"
+            elseif lastReasonMsg then
+                SHOP.Status = "รอซื้อ • " .. lastReasonMsg
+            end
+        end
+
+        UpdateShopStatusUI()
+        return boughtAny, SHOP.Status
+    end
+
+    local ShopTab = Window:Tab({
+        Title = "Unit Shop",
+        Desc = "ซื้อ Unit ใน Shop อัตโนมัติด้วย Essence / Golden Seal (Divinity+)",
+        Icon = "solar:bag-smile-bold",
+        IconColor = Color3.fromHex("#F59E0B"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    ShopStatusParagraph = ShopTab:Paragraph({
+        Title = "Auto Buy Unit Shop: ปิดใช้งาน (Idle)",
+        Desc = "กำลังโหลดข้อมูล Unit Shop...",
+    })
+
+    ShopTab:Section({ Title = "Auto Buy Unit Shop (Divinity & Above)", Icon = "solar:shop-bold" })
+
+    ShopTab:Toggle({
+        Title = "Auto Buy Unit Shop (ซื้อเฉพาะ Divinity ขึ้นไป)",
+        Desc = "เช็คสต็อกและรอบ Shop อัตโนมัติ (รวม Admin Restock) ซื้อเฉพาะระดับ Divinity และ Above All",
+        Value = Config.AutoBuyShopUnit == true,
+        Callback = function(value)
+            Config.AutoBuyShopUnit = value
+            SaveConfig()
+            SHOP.Status = value and "เปิดใช้งาน — กำลังเช็ค Unit ใน Shop..." or "ปิดใช้งาน (Idle)"
+            UpdateShopStatusUI()
+            if value then
+                task.spawn(TryBuyShopUnits, false)
+            end
+        end,
+    })
+
+    ShopTab:Dropdown({
+        Title = "สกุลเงินที่ใช้ซื้อ (Payment Mode)",
+        Desc = "เลือกใช้ Essence หรือ Golden Seal (โหมด Auto จะสลับให้อัตโนมัติถ้าอีกอันไม่พอหรือติดโควต้ารายวัน)",
+        Multi = false,
+        Values = {
+            "Auto (Essence ก่อน -> Golden Seal)",
+            "Auto (Golden Seal ก่อน -> Essence)",
+            "Essence เท่านั้น",
+            "Golden Seal เท่านั้น",
+        },
+        Value = CURRENCY_MODE_TO_LABEL[Config.ShopUnitCurrencyMode or "EssenceFirst"] or "Auto (Essence ก่อน -> Golden Seal)",
+        Callback = function(selected)
+            local mode = CURRENCY_LABEL_TO_MODE[selected]
+            if mode then
+                Config.ShopUnitCurrencyMode = mode
+                SaveConfig()
+                UpdateShopStatusUI()
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                end
+            end
+        end,
+    })
+
+    ShopTab:Dropdown({
+        Title = "ระดับขั้นต่ำที่ซื้อ (Min Rarity)",
+        Desc = "ค่าเริ่มต้นคือ Divinity ขึ้นไป (ซื้อทั้ง Divinity และ Above All)",
+        Multi = false,
+        Values = {
+            "Divinity ขึ้นไป (Divinity & Above All)",
+            "เฉพาะ Above All",
+        },
+        Value = RARITY_KEY_TO_LABEL[Config.ShopUnitMinRarity or "Divinity"] or "Divinity ขึ้นไป (Divinity & Above All)",
+        Callback = function(selected)
+            local key = RARITY_LABEL_TO_KEY[selected]
+            if key then
+                Config.ShopUnitMinRarity = key
+                SaveConfig()
+                UpdateShopStatusUI()
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                end
+            end
+        end,
+    })
+
+    ShopTab:Button({
+        Title = "ซื้อ Unit ใน Shop เดี๋ยวนี้ (Buy Now)",
+        Desc = "เช็คและซื้อ Unit ระดับ Divinity ขึ้นไปที่มีสต็อกใน Shop ทันที",
+        Callback = function()
+            task.spawn(function()
+                local ok, msg = TryBuyShopUnits(true)
+                if WindUI and WindUI.Notify then
+                    WindUI:Notify({
+                        Title = ok and "ซื้อ Unit สำเร็จ" or "Unit Shop",
+                        Content = tostring(msg),
+                        Duration = 4,
+                    })
+                end
+            end)
+        end,
+    })
+
+    -- Event-driven subscriptions for instant reaction on stock updates & Admin Restocks
+    if ServerData and type(ServerData.Subscribe) == "function" and type(ShopCfg) == "table" then
+        local stockDataKey = (type(ShopCfg.ExclusiveStock) == "table" and ShopCfg.ExclusiveStock.DataKey) or "ExclusiveStock"
+        local adminDataKey = (type(ShopCfg.AdminRestock) == "table" and ShopCfg.AdminRestock.DataKey) or "AdminRestock"
+
+        pcall(function()
+            local unsub = ServerData.Subscribe(stockDataKey, function()
+                if getgenv()._AnimePackShopRunId ~= myShopRunId then return end
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                else
+                    task.spawn(UpdateShopStatusUI)
+                end
+            end)
+            if unsub then table.insert(shopConns, unsub) end
+        end)
+
+        pcall(function()
+            local unsub = ServerData.Subscribe(adminDataKey, function()
+                if getgenv()._AnimePackShopRunId ~= myShopRunId then return end
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                else
+                    task.spawn(UpdateShopStatusUI)
+                end
+            end)
+            if unsub then table.insert(shopConns, unsub) end
+        end)
+    end
+
+    -- Also react immediately when Essence or Golden Seal balance increases
+    if LocalPlayer then
+        pcall(function()
+            table.insert(shopConns, LocalPlayer:GetAttributeChangedSignal("EssenceCount"):Connect(function()
+                if getgenv()._AnimePackShopRunId ~= myShopRunId then return end
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                end
+            end))
+            table.insert(shopConns, LocalPlayer:GetAttributeChangedSignal("GoldenSealCount"):Connect(function()
+                if getgenv()._AnimePackShopRunId ~= myShopRunId then return end
+                if Config.AutoBuyShopUnit then
+                    task.spawn(TryBuyShopUnits, false)
+                end
+            end))
+        end)
+    end
+
+    task.wait(2)
+    pcall(UpdateShopStatusUI)
+    while getgenv()._AnimePackShopRunId == myShopRunId do
+        if Config.AutoBuyShopUnit then
+            pcall(TryBuyShopUnits, false)
+        end
+        pcall(UpdateShopStatusUI)
+        task.wait(1.5)
     end
 end)
 
