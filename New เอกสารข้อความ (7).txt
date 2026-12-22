@@ -10485,6 +10485,8 @@ task.spawn(function()
         BoughtKeys = {},
         EssenceCostCache = {},
         CooldownUntil = {},
+        SoldOutCheckAt = {},
+        BusySince = 0,
     }
 
     local CURRENCY_LABEL_TO_MODE = {
@@ -10633,10 +10635,14 @@ task.spawn(function()
         return false
     end
 
-    local function GetEssenceCostForProduct(productId)
+    local function GetEssenceCostForProduct(productId, allowYield)
         if not productId then return nil end
         if SHOP.EssenceCostCache[productId] then
             return SHOP.EssenceCostCache[productId]
+        end
+        -- GetProductInfo is a web request (slow) -> never block a purchase on it; the server's "Price" reply gives the cost instantly
+        if allowYield ~= true then
+            return nil
         end
         if MarketUtil and type(MarketUtil.GetProductInfo) == "function" then
             local ok, info = pcall(MarketUtil.GetProductInfo, productId, Enum.InfoType.Product)
@@ -10883,20 +10889,40 @@ task.spawn(function()
         end)
     end
 
-    local function TryBuyShopUnits(manual)
-        if SHOP.Busy then return false, "กำลังซื้ออยู่..." end
+    local SHOP_FRESH_WINDOW = 120 -- seconds after a restock where we hammer the shop (stock sells out in seconds)
+
+    local function GetRotationAge(endsAt, now)
+        if not endsAt then return math.huge, math.huge end
+        local period = (ShopCfg and type(ShopCfg.Rotation) == "table" and tonumber(ShopCfg.Rotation.Period)) or 43200
+        return period - (endsAt - now), endsAt - now
+    end
+
+    local function IsShopBurstWindow()
+        local ok, res = pcall(function()
+            local now = GetNow()
+            local _, _, endsAt, supported = CollectEligibleShopUnits(now)
+            if not supported then return false end
+            local age, untilEnd = GetRotationAge(endsAt, now)
+            return age < SHOP_FRESH_WINDOW or untilEnd < 3
+        end)
+        return ok and res == true
+    end
+
+    local function TryBuyShopUnitsInner(manual)
         if not ShopCfg or not Remotes then
             SHOP.Status = "ShopConfig/Remotes ไม่พร้อม"
             return false, SHOP.Status
         end
 
         local nowClock = os.clock()
-        if not manual and (nowClock - SHOP.LastAttemptAt) < 1.2 then
+        local now = GetNow()
+        local candidates, _, endsAt, shopSupported = CollectEligibleShopUnits(now)
+        local rotAge, rotUntilEnd = GetRotationAge(endsAt, now)
+        local fresh = rotAge < SHOP_FRESH_WINDOW or rotUntilEnd < 3
+
+        if not manual and (nowClock - SHOP.LastAttemptAt) < (fresh and 0.25 or 1.2) then
             return false, SHOP.Status
         end
-
-        local now = GetNow()
-        local candidates, _, _, shopSupported = CollectEligibleShopUnits(now)
         if not shopSupported then
             SHOP.Status = "Unit Shop ใช้ได้เฉพาะในหน้าหลัก (Lobby)"
             return false, SHOP.Status
@@ -10911,7 +10937,6 @@ task.spawn(function()
         local lastReasonMsg = nil
         local hasStockTarget = false
 
-        SHOP.Busy = true
         SHOP.LastAttemptAt = nowClock
 
         for _, entry in ipairs(candidates) do
@@ -10919,7 +10944,18 @@ task.spawn(function()
                 break
             end
 
-            if not entry.Bought and entry.Remaining > 0 then
+            -- Client stock data can lag/over-report: never trust "sold out" blindly, let the server decide
+            -- (re-verify sold-out items every 2s right after restock, otherwise every 20s)
+            local soldOutLocal = entry.Remaining <= 0
+            if soldOutLocal then
+                local nextCheck = SHOP.SoldOutCheckAt[entry.StockKey] or 0
+                if os.clock() >= nextCheck then
+                    SHOP.SoldOutCheckAt[entry.StockKey] = os.clock() + (fresh and 2 or 20)
+                    soldOutLocal = false
+                end
+            end
+
+            if not entry.Bought and not soldOutLocal then
                 hasStockTarget = true
                 local skipUntil = SHOP.CooldownUntil[entry.StockKey] or 0
                 if manual or os.clock() >= skipUntil then
@@ -10937,7 +10973,6 @@ task.spawn(function()
                         for _, method in ipairs(paymentOrder) do
                             local methodLabel = method == "Seal" and "Golden Seal" or "Essence"
                             SHOP.Status = string.format("กำลังซื้อ %s [%s] ด้วย %s...", entry.DisplayName, entry.Rarity, methodLabel)
-                            UpdateShopStatusUI()
 
                             local okBuy, reason, extra = PurchaseUnitWithMethod(entry, method, now)
                             if okBuy then
@@ -10963,11 +10998,13 @@ task.spawn(function()
                                 lastReasonMsg = string.format("%s ซื้อครบโควต้า 1 ตัว/รอบแล้ว", entry.DisplayName)
                                 break
                             elseif reason == "SoldOut" then
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + (fresh and 1.5 or 15)
                                 lastReasonMsg = string.format("%s หมดสต็อกแล้ว", entry.DisplayName)
                                 break
                             elseif reason == "RobuxOnly" or reason == "NotSold" then
-                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 300
-                                lastReasonMsg = string.format("%s ซื้อด้วย %s ไม่ได้", entry.DisplayName, methodLabel)
+                                -- Right at restock the server clock can be a hair behind/ahead of ours -> retry fast, never block for minutes
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + (fresh and 0.4 or 30)
+                                lastReasonMsg = string.format("%s ซื้อด้วย %s ไม่ได้ (%s)", entry.DisplayName, methodLabel, tostring(reason))
                             elseif reason == "DailyLimit" then
                                 lastReasonMsg = "Essence ครบโควต้า 2 ครั้ง/24ชม."
                             elseif reason == "SealLimit" then
@@ -10975,10 +11012,10 @@ task.spawn(function()
                             elseif reason == "NotEnough" then
                                 lastReasonMsg = string.format("%s ไม่พอ (%s)", methodLabel, tostring(extra or "?"))
                             elseif reason == "Busy" then
-                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 2
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + (fresh and 0.3 or 2)
                                 lastReasonMsg = "เซิร์ฟเวอร์กำลังประมวลผล รอสักครู่..."
                             else
-                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + 5
+                                SHOP.CooldownUntil[entry.StockKey] = os.clock() + (fresh and 0.5 or 5)
                                 lastReasonMsg = string.format("ซื้อ %s ไม่สำเร็จ (%s)", entry.DisplayName, tostring(reason))
                             end
                         end
@@ -10986,8 +11023,6 @@ task.spawn(function()
                 end
             end
         end
-
-        SHOP.Busy = false
 
         if not boughtAny then
             if not hasStockTarget then
@@ -10997,8 +11032,58 @@ task.spawn(function()
             end
         end
 
-        UpdateShopStatusUI()
         return boughtAny, SHOP.Status
+    end
+
+    -- Wrapper: guarantees the Busy lock is ALWAYS released (an error inside would otherwise freeze auto-buy forever)
+    local function TryBuyShopUnits(manual)
+        if SHOP.Busy and (os.clock() - (SHOP.BusySince or 0)) < 30 then
+            return false, "กำลังซื้ออยู่..."
+        end
+        SHOP.Busy = true
+        SHOP.BusySince = os.clock()
+        local ok, a, b = pcall(TryBuyShopUnitsInner, manual)
+        SHOP.Busy = false
+        if not ok then
+            warn("[UnitShop] TryBuyShopUnits error: " .. tostring(a))
+            SHOP.Status = "เกิดข้อผิดพลาด: " .. tostring(a)
+            return false, SHOP.Status
+        end
+        task.spawn(UpdateShopStatusUI)
+        return a, b
+    end
+
+    -- Warm the Essence price cache for Divinity+ units (current + next rotation) so restock buys need no web request
+    local lastPrewarmAt = 0
+    local function PrewarmShopCosts()
+        if os.clock() - lastPrewarmAt < 60 then return end
+        lastPrewarmAt = os.clock()
+        task.spawn(function()
+            pcall(function()
+                local now = GetNow()
+                local list, cycle = CollectEligibleShopUnits(now)
+                for _, e in ipairs(list) do
+                    if not SHOP.EssenceCostCache[e.ProductId] then
+                        GetEssenceCostForProduct(e.ProductId, true)
+                    end
+                end
+                if type(cycle) == "number" and cycle > 0 and ShopCfg and type(ShopCfg.GetRotation) == "function" then
+                    local okN, nextRot = pcall(ShopCfg.GetRotation, cycle + 1)
+                    if okN and type(nextRot) == "table" then
+                        for _, unitName in ipairs(nextRot) do
+                            local offer = (type(ShopCfg.ExclusiveUnits) == "table" and ShopCfg.ExclusiveUnits[unitName])
+                                or (type(ShopCfg.Offers) == "table" and ShopCfg.Offers[unitName])
+                                or (type(RobuxShopConfig) == "table" and type(RobuxShopConfig.ExclusiveUnits) == "table" and RobuxShopConfig.ExclusiveUnits[unitName])
+                            local charInfo = CharacterConfig and type(CharacterConfig.Get) == "function" and CharacterConfig.Get(unitName) or nil
+                            if type(offer) == "table" and tonumber(offer.ProductId) and charInfo and IsEligibleShopRarity(charInfo.Rarity)
+                                and not SHOP.EssenceCostCache[tonumber(offer.ProductId)] then
+                                GetEssenceCostForProduct(tonumber(offer.ProductId), true)
+                            end
+                        end
+                    end
+                end
+            end)
+        end)
     end
 
     local ShopTab = Window:Tab({
@@ -11145,12 +11230,21 @@ task.spawn(function()
 
     task.wait(2)
     pcall(UpdateShopStatusUI)
+    PrewarmShopCosts()
+    local lastUiAt = 0
     while getgenv()._AnimePackShopRunId == myShopRunId do
+        local burst = false
         if Config.AutoBuyShopUnit then
+            pcall(PrewarmShopCosts)
+            burst = IsShopBurstWindow()
             pcall(TryBuyShopUnits, false)
         end
-        pcall(UpdateShopStatusUI)
-        task.wait(1.5)
+        if os.clock() - lastUiAt >= 1.5 then
+            lastUiAt = os.clock()
+            pcall(UpdateShopStatusUI)
+        end
+        -- Fast polling right around/after a restock (stock sells out in seconds), relaxed otherwise
+        task.wait(burst and 0.2 or 1.0)
     end
 end)
 
