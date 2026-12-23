@@ -758,6 +758,36 @@ getgenv().AnimePackFarmConfig = getgenv().AnimePackFarmConfig or {
 
     ValleyStopWave = 100,
 
+    -- Ghoul's Playground (🩸) Automation
+
+    GhoulAuto = false,
+
+    GhoulAutoEnter = true,
+
+    GhoulAutoReplay = true,
+
+    GhoulSkipIntro = true,
+
+    GhoulStopAtWave = false,
+
+    GhoulStopWave = 100,
+
+    -- Infinite Train Raid (🚂) Automation
+
+    RaidAuto = false,
+
+    RaidMode = "AutoHighest",
+
+    RaidAutoEnter = true,
+
+    RaidAutoReplay = true,
+
+    RaidSkipIntro = true,
+
+    RaidStopAtWave = false,
+
+    RaidStopWave = 10,
+
     -- Auto Rejoin & Auto Codes
 
     AutoRejoin = false,
@@ -1195,6 +1225,36 @@ local function SaveConfig()
 
             ValleyStopWave = Config.ValleyStopWave or 100,
 
+            -- Ghoul's Playground
+
+            GhoulAuto = Config.GhoulAuto == true,
+
+            GhoulAutoEnter = Config.GhoulAutoEnter ~= false,
+
+            GhoulAutoReplay = Config.GhoulAutoReplay ~= false,
+
+            GhoulSkipIntro = Config.GhoulSkipIntro ~= false,
+
+            GhoulStopAtWave = Config.GhoulStopAtWave == true,
+
+            GhoulStopWave = Config.GhoulStopWave or 100,
+
+            -- Infinite Train Raid
+
+            RaidAuto = Config.RaidAuto == true,
+
+            RaidMode = Config.RaidMode or "AutoHighest",
+
+            RaidAutoEnter = Config.RaidAutoEnter ~= false,
+
+            RaidAutoReplay = Config.RaidAutoReplay ~= false,
+
+            RaidSkipIntro = Config.RaidSkipIntro ~= false,
+
+            RaidStopAtWave = Config.RaidStopAtWave == true,
+
+            RaidStopWave = Config.RaidStopWave or 10,
+
             -- Auto Rejoin & Auto Codes
 
             AutoRejoin = Config.AutoRejoin == true,
@@ -1455,6 +1515,47 @@ local function LoadConfig()
                 local valleyWave = tonumber(data.ValleyStopWave)
 
                 if valleyWave and valleyWave >= 1 and valleyWave <= 999999 then Config.ValleyStopWave = math.floor(valleyWave) end
+
+                -- Ghoul's Playground
+
+                if type(data.GhoulAuto) == "boolean" then Config.GhoulAuto = data.GhoulAuto end
+
+                if type(data.GhoulAutoEnter) == "boolean" then Config.GhoulAutoEnter = data.GhoulAutoEnter end
+
+                if type(data.GhoulAutoReplay) == "boolean" then Config.GhoulAutoReplay = data.GhoulAutoReplay end
+
+                if type(data.GhoulSkipIntro) == "boolean" then Config.GhoulSkipIntro = data.GhoulSkipIntro end
+
+                if type(data.GhoulStopAtWave) == "boolean" then Config.GhoulStopAtWave = data.GhoulStopAtWave end
+
+                local ghoulWave = tonumber(data.GhoulStopWave)
+
+                if ghoulWave and ghoulWave >= 1 and ghoulWave <= 999999 then Config.GhoulStopWave = math.floor(ghoulWave) end
+
+                -- Infinite Train Raid
+
+                if type(data.RaidAuto) == "boolean" then Config.RaidAuto = data.RaidAuto end
+
+                if type(data.RaidMode) == "string" and (
+                    data.RaidMode == "AutoHighest"
+                    or data.RaidMode == "Normal"
+                    or data.RaidMode == "Hard"
+                    or data.RaidMode == "Nightmare"
+                ) then
+                    Config.RaidMode = data.RaidMode
+                end
+
+                if type(data.RaidAutoEnter) == "boolean" then Config.RaidAutoEnter = data.RaidAutoEnter end
+
+                if type(data.RaidAutoReplay) == "boolean" then Config.RaidAutoReplay = data.RaidAutoReplay end
+
+                if type(data.RaidSkipIntro) == "boolean" then Config.RaidSkipIntro = data.RaidSkipIntro end
+
+                if type(data.RaidStopAtWave) == "boolean" then Config.RaidStopAtWave = data.RaidStopAtWave end
+
+                local raidWave = tonumber(data.RaidStopWave)
+
+                if raidWave and raidWave >= 1 and raidWave <= 999999 then Config.RaidStopWave = math.floor(raidWave) end
 
                 -- Auto Rejoin & Auto Codes
 
@@ -11245,6 +11346,975 @@ task.spawn(function()
         end
         -- Fast polling right around/after a restock (stock sells out in seconds), relaxed otherwise
         task.wait(burst and 0.2 or 1.0)
+    end
+end)
+
+-- ============================================================================
+-- GHOUL'S PLAYGROUND (🩸) DUNGEON AUTOMATION & TAB
+-- ============================================================================
+task.spawn(function()
+    local myGhoulRunId = (getgenv()._AnimePackGhoulRunId or 0) + 1
+    getgenv()._AnimePackGhoulRunId = myGhoulRunId
+    local ghoulConns = {}
+    if type(getgenv()._AnimePackGhoulCleanup) == "function" then
+        pcall(getgenv()._AnimePackGhoulCleanup)
+    end
+    getgenv()._AnimePackGhoulCleanup = function()
+        for _, c in ipairs(ghoulConns) do
+            pcall(function()
+                if c and c.Disconnect then c:Disconnect() end
+            end)
+        end
+        table.clear(ghoulConns)
+    end
+
+    local setThreadIdentity = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    local function EnsureHighId()
+        if type(setThreadIdentity) == "function" then
+            pcall(setThreadIdentity, 8)
+        end
+    end
+
+    local GHOUL = {
+        TowerName = "Ghoul's Playground",
+        TowerAlias = "GhoulsPlayground",
+        InDungeon = false,
+        Wave = 0,
+        BestWave = 0,
+        EnemiesLeft = 0,
+        WavesCompleted = 0,
+        TimerText = "--:--",
+        Runs = 0,
+        Status = "ปิดใช้งาน (Idle)",
+        LastAttempt = 0,
+        LastReplay = 0,
+        LastAutoPush = 0,
+        LastIntro = 0,
+        LastWaveAt = 0,
+        Hud = {},
+    }
+
+    local function RefreshGhoulHud()
+        local hud = PlayerGui and PlayerGui:FindFirstChild("DungeonHud")
+        local cache = GHOUL.Hud
+        if cache.hud == hud then return hud end
+
+        cache.hud = hud
+        cache.waveLabel = nil
+        cache.floorLabel = nil
+        cache.timerLabel = nil
+        cache.wavesLabel = nil
+        cache.defeat = nil
+        cache.replayButton = nil
+
+        if not hud then return nil end
+
+        local top = hud:FindFirstChild("Top")
+        local waveBar = top and top:FindFirstChild("Wave")
+        cache.waveLabel = waveBar and waveBar:FindFirstChild("Text")
+
+        local floorBar = top and top:FindFirstChild("Floor")
+        cache.floorLabel = floorBar and floorBar:FindFirstChild("Text")
+
+        local timerBar = top and top:FindFirstChild("Timer")
+        cache.timerLabel = timerBar and timerBar:FindFirstChild("Text")
+
+        local defeat = hud:FindFirstChild("Defeat")
+        cache.defeat = defeat
+        if defeat then
+            local card = defeat:FindFirstChild("Card")
+            local stats = card and card:FindFirstChild("Stats")
+            local wavesRow = stats and stats:FindFirstChild("Waves")
+            cache.wavesLabel = wavesRow and wavesRow:FindFirstChild("Value")
+
+            local actions = card and card:FindFirstChild("Actions")
+            cache.replayButton = actions and (actions:FindFirstChild("Replay") or actions:FindFirstChild("Retry"))
+
+            local conn = defeat:GetPropertyChangedSignal("Visible"):Connect(function()
+                if getgenv()._AnimePackGhoulRunId ~= myGhoulRunId then return end
+                if defeat.Visible and Config.GhoulAuto and Config.GhoulAutoReplay and GHOUL.InDungeon then
+                    task.delay(1.2, function()
+                        if getgenv()._AnimePackGhoulRunId ~= myGhoulRunId then return end
+                        if Config.GhoulAuto and Config.GhoulAutoReplay then
+                            GHOUL.Replay()
+                        end
+                    end)
+                end
+            end)
+            table.insert(ghoulConns, conn)
+        end
+
+        return hud
+    end
+
+    local function IsInsideGhoul()
+        local label = GHOUL.Hud.floorLabel
+        if label and string.find(string.upper(tostring(label.Text)), "GHOUL") then
+            return true
+        end
+        for _, child in ipairs(Workspace:GetChildren()) do
+            if string.find(string.lower(child.Name), "ghoul") then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function ReadGhoulProgress()
+        RefreshGhoulHud()
+        GHOUL.InDungeon = IsInsideGhoul()
+
+        local waveLabel = GHOUL.Hud.waveLabel
+        local text = waveLabel and tostring(waveLabel.Text) or ""
+        local wave, left = string.match(text, "[Ww][Aa][Vv][Ee]%s*(%d+)%s*[^%d]*(%d+)%s*[Ll][Ee][Ff][Tt]")
+        if not wave then wave = string.match(text, "[Ww][Aa][Vv][Ee]%s*(%d+)") end
+
+        if wave then
+            GHOUL.Wave = tonumber(wave) or GHOUL.Wave
+            GHOUL.LastWaveAt = os.clock()
+            if GHOUL.Wave > GHOUL.BestWave then GHOUL.BestWave = GHOUL.Wave end
+        end
+        if left then GHOUL.EnemiesLeft = tonumber(left) or GHOUL.EnemiesLeft end
+
+        local wavesLabel = GHOUL.Hud.wavesLabel
+        if wavesLabel then
+            local done = tonumber(string.match(tostring(wavesLabel.Text), "(%d+)"))
+            if done then GHOUL.WavesCompleted = done end
+        end
+
+        local timerLabel = GHOUL.Hud.timerLabel
+        if timerLabel then GHOUL.TimerText = tostring(timerLabel.Text) end
+    end
+
+    function GHOUL.Replay()
+        if os.clock() - GHOUL.LastReplay < 3 then return false end
+        GHOUL.LastReplay = os.clock()
+
+        local ok = ICFire("Towers", "Replay")
+        if not ok then ok = ICFire("Towers", "Restart") end
+        if not ok and GHOUL.Hud.replayButton then
+            ClickGuiButton(GHOUL.Hud.replayButton)
+            ok = true
+        end
+        if ok then GHOUL.Runs = GHOUL.Runs + 1 end
+        return ok
+    end
+
+    function GHOUL.Exit()
+        ICFire("Towers", "Exit")
+        ICInvoke("DungeonParty", "Leave")
+        GHOUL.InDungeon = false
+    end
+
+    local function PushGhoulAuto()
+        if os.clock() - GHOUL.LastAutoPush < 3 then return end
+        GHOUL.LastAutoPush = os.clock()
+
+        ICFire("Towers", "SetAuto", true)
+
+        local hud = GHOUL.Hud.hud
+        local bottom = hud and hud:FindFirstChild("Bottom")
+        local controls = bottom and bottom:FindFirstChild("Controls")
+        local autoButton = controls and controls:FindFirstChild("Auto")
+        local autoText = autoButton and autoButton:FindFirstChild("Text")
+        if autoText and tostring(autoText.Text) == "AUTO: OFF" then
+            ClickGuiButton(autoButton)
+        end
+    end
+
+    function GHOUL.Enter()
+        if IsInsideGhoul() then return false, "อยู่ใน Ghoul's Playground อยู่แล้ว" end
+
+        local cooldown = 6
+        local waited = os.clock() - GHOUL.LastAttempt
+        if waited < cooldown then
+            return false, string.format("รอคูลดาวน์อีก %ds", math.max(1, cooldown - math.floor(waited)))
+        end
+        GHOUL.LastAttempt = os.clock()
+
+        local ids = nil
+        local teamOk = false
+
+        if Config.AutoEquipBestTeam and EnsureBestTeamReady then
+            local okReady, countOrErr, readyIds = EnsureBestTeamReady()
+            if not okReady then
+                local cap = (GetTeamCap and GetTeamCap()) or 4
+                return false, string.format("ทีมยังไม่ครบ %d ตัว (%d/%d) — ใส่ให้ครบก่อนลง Ghoul", cap, tonumber(countOrErr) or 0, cap)
+            end
+            ids = readyIds
+            teamOk = true
+            task.wait(0.2)
+        end
+
+        if Config.AutoEquipBestGear and EquipBestGear then
+            pcall(EquipBestGear)
+            task.wait(0.15)
+        end
+
+        if not ids then
+            ids = ICGetTeamIds()
+            if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
+
+            local okTeam, teamResult = SetTeam(ids)
+            teamOk = okTeam and not (type(teamResult) == "table" and teamResult.Success == false)
+        end
+
+        if not teamOk then
+            return false, "ตั้งทีมไม่สำเร็จ (SetTeam failed) จะลองใหม่รอบถัดไป"
+        end
+        task.wait(0.6)
+
+        for _, towerName in ipairs({ GHOUL.TowerName, GHOUL.TowerAlias }) do
+            local openResult = nil
+            for _ = 1, 2 do
+                local okOpen, result = ICInvoke("DungeonParty", "Open", towerName)
+                if okOpen and type(result) == "table" then
+                    openResult = result
+                    if result.Success or result.Message ~= "Slow down!" then break end
+                elseif okOpen then
+                    openResult = nil
+                    break
+                end
+                task.wait(0.7)
+            end
+
+            if type(openResult) == "table" and openResult.Success then
+                task.wait(0.6)
+                local okStart, startResult = ICInvoke("DungeonParty", "Start")
+                if okStart and type(startResult) == "table" and startResult.Success then
+                    GHOUL.Runs = GHOUL.Runs + 1
+                    return true, "เข้า Ghoul's Playground สำเร็จ"
+                end
+                local message = (okStart and type(startResult) == "table" and startResult.Message) or "Start ไม่ตอบสนอง"
+                return false, "เริ่มไม่สำเร็จ: " .. tostring(message)
+            end
+
+            if type(openResult) == "table" and openResult.Message then
+                local message = tostring(openResult.Message)
+                if message ~= "Pick at least one unit!" and message ~= "Slow down!" then
+                    return false, message
+                end
+            end
+
+            task.wait(0.5)
+        end
+
+        return false, "เปิดปาร์ตี้ไม่สำเร็จ (จะลองรอบถัดไป)"
+    end
+
+    local function StepGhoul()
+        ReadGhoulProgress()
+
+        if GHOUL.InDungeon and Config.GhoulStopAtWave then
+            local target = tonumber(Config.GhoulStopWave) or 0
+            if target > 0 and (os.clock() - GHOUL.LastWaveAt) < 5 and GHOUL.Wave >= target then
+                GHOUL.Status = string.format("ถึง Wave %d — ออกจาก Ghoul's Playground", GHOUL.Wave)
+                GHOUL.Exit()
+                return
+            end
+        end
+
+        if not Config.GhoulAuto then
+            GHOUL.Status = "ปิดใช้งาน (Idle)"
+            return
+        end
+
+        if GHOUL.InDungeon then
+            if Config.GhoulSkipIntro and (os.clock() - GHOUL.LastIntro) > 1 then
+                GHOUL.LastIntro = os.clock()
+                ICFire("Towers", "IntroDone")
+            end
+            PushGhoulAuto()
+            GHOUL.Status = string.format("กำลังต่อสู้ • Wave %d • เหลือ %d ตัว", GHOUL.Wave, GHOUL.EnemiesLeft)
+            return
+        end
+
+        if not Config.GhoulAutoEnter then
+            GHOUL.Status = "อยู่นอก Ghoul's Playground (ปิด Auto Enter)"
+            return
+        end
+
+        local _, message = GHOUL.Enter()
+        GHOUL.Status = message
+    end
+
+    local GhoulTab = Window:Tab({
+        Title = "Ghoul's Playground",
+        Desc = "Ghoul's Playground (🩸) — Auto ครบชุด",
+        Icon = "solar:danger-triangle-bold",
+        IconColor = Color3.fromHex("#DC2626"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    local GhoulStatusLabel = GhoulTab:Paragraph({
+        Title = "Ghoul's Playground Status",
+        Desc = "สถานะ: ปิดใช้งาน (Idle)",
+    })
+
+    local GhoulProgressLabel = GhoulTab:Paragraph({
+        Title = "Progress: -",
+        Desc = "รอข้อมูลจาก HUD...",
+    })
+
+    GhoulTab:Section({ Title = "Automation (ระบบอัตโนมัติ)", Icon = "solar:danger-triangle-bold" })
+
+    GhoulTab:Toggle({
+        Title = "Auto Ghoul's Playground (เปิดระบบอัตโนมัติ)",
+        Desc = "เข้าดันเจี้ยน Ghoul's Playground, เปิด Auto Attack, ข้าม Intro และ Replay อัตโนมัติ",
+        Value = Config.GhoulAuto == true,
+        Callback = function(v)
+            Config.GhoulAuto = v
+            SaveConfig()
+        end,
+    })
+
+    GhoulTab:Toggle({
+        Title = "Auto Enter From Lobby (เข้าดันอัตโนมัติ)",
+        Desc = "สร้างปาร์ตี้และเข้า Ghoul's Playground อัตโนมัติเมื่ออยู่นอกดัน",
+        Value = Config.GhoulAutoEnter ~= false,
+        Callback = function(v)
+            Config.GhoulAutoEnter = v
+            SaveConfig()
+        end,
+    })
+
+    GhoulTab:Toggle({
+        Title = "Auto Replay On Defeat (เล่นซ้ำอัตโนมัติ)",
+        Desc = "กด Replay อัตโนมัติเมื่อแพ้ใน Ghoul's Playground",
+        Value = Config.GhoulAutoReplay ~= false,
+        Callback = function(v)
+            Config.GhoulAutoReplay = v
+            SaveConfig()
+        end,
+    })
+
+    GhoulTab:Toggle({
+        Title = "Auto Skip Intro (ข้าม Intro อัตโนมัติ)",
+        Desc = "ส่งคำสั่ง IntroDone อัตโนมัติเมื่อเข้าดัน",
+        Value = Config.GhoulSkipIntro ~= false,
+        Callback = function(v)
+            Config.GhoulSkipIntro = v
+            SaveConfig()
+        end,
+    })
+
+    GhoulTab:Section({ Title = "Stop Wave & Controls", Icon = "solar:settings-bold" })
+
+    GhoulTab:Toggle({
+        Title = "Stop At Target Wave (ออกเมื่อถึง Wave)",
+        Desc = "ออกจากดันเจี้ยนอัตโนมัติเมื่อถึง Wave ที่กำหนด",
+        Value = Config.GhoulStopAtWave == true,
+        Callback = function(v)
+            Config.GhoulStopAtWave = v
+            SaveConfig()
+        end,
+    })
+
+    GhoulTab:Input({
+        Title = "Target Stop Wave",
+        Desc = "กำหนด Wave ที่ต้องการให้ออก (เช่น 50, 100)",
+        Placeholder = "100",
+        Value = tostring(Config.GhoulStopWave or 100),
+        Callback = function(txt)
+            local n = tonumber(txt)
+            if n and n >= 1 and n <= 999999 then
+                Config.GhoulStopWave = math.floor(n)
+                SaveConfig()
+            end
+        end,
+    })
+
+    GhoulTab:Button({
+        Title = "เข้า Ghoul's Playground เดี๋ยวนี้ (Enter Now)",
+        Desc = "สร้างปาร์ตี้และเข้า Ghoul's Playground ทันที",
+        Callback = function()
+            task.spawn(function()
+                local ok, msg = GHOUL.Enter()
+                GHOUL.Status = msg
+                if WindUI and WindUI.Notify then
+                    pcall(function()
+                        EnsureHighId()
+                        WindUI:Notify({
+                            Title = ok and "Ghoul's Playground" or "ยังไม่เข้าดัน",
+                            Content = tostring(msg),
+                            Duration = 4,
+                        })
+                    end)
+                end
+            end)
+        end,
+    })
+
+    GhoulTab:Button({
+        Title = "Replay รอบใหม่ (Replay Now)",
+        Desc = "สั่ง Replay ทันทีเมื่ออยู่ใน Ghoul's Playground",
+        Callback = function()
+            task.spawn(GHOUL.Replay)
+        end,
+    })
+
+    GhoulTab:Button({
+        Title = "ออกจาก Ghoul's Playground (Exit)",
+        Desc = "ออกจากดันเจี้ยนและปาร์ตี้ทันที",
+        Callback = function()
+            task.spawn(GHOUL.Exit)
+        end,
+    })
+
+    while getgenv()._AnimePackGhoulRunId == myGhoulRunId do
+        pcall(StepGhoul)
+        pcall(function()
+            EnsureHighId()
+            local placeTag = GHOUL.InDungeon and " [อยู่ใน Ghoul]" or " [อยู่นอก Ghoul]"
+            if GhoulStatusLabel and GhoulStatusLabel.SetTitle then
+                GhoulStatusLabel:SetTitle("Ghoul's Playground" .. placeTag)
+                GhoulStatusLabel:SetDesc("สถานะ: " .. tostring(GHOUL.Status))
+            end
+            if GhoulProgressLabel and GhoulProgressLabel.SetTitle then
+                GhoulProgressLabel:SetTitle(string.format(
+                    "Wave %d • เหลือ %d ตัว • Best Wave: %d • รอบ: %d",
+                    GHOUL.Wave, GHOUL.EnemiesLeft, GHOUL.BestWave, GHOUL.Runs
+                ))
+                GhoulProgressLabel:SetDesc(string.format(
+                    "เวลา: %s • Waves Completed: %d",
+                    tostring(GHOUL.TimerText), GHOUL.WavesCompleted
+                ))
+            end
+        end)
+        task.wait(0.75)
+    end
+end)
+
+-- ============================================================================
+-- INFINITE TRAIN RAID (🚂) AUTOMATION & TAB
+-- ============================================================================
+task.spawn(function()
+    local myRaidRunId = (getgenv()._AnimePackRaidRunId or 0) + 1
+    getgenv()._AnimePackRaidRunId = myRaidRunId
+    local raidConns = {}
+    if type(getgenv()._AnimePackRaidCleanup) == "function" then
+        pcall(getgenv()._AnimePackRaidCleanup)
+    end
+    getgenv()._AnimePackRaidCleanup = function()
+        for _, c in ipairs(raidConns) do
+            pcall(function()
+                if c and c.Disconnect then c:Disconnect() end
+            end)
+        end
+        table.clear(raidConns)
+    end
+
+    local RaidMenuConfig = nil
+    pcall(function()
+        local mod = ReplicatedStorage.Shared.Configs:FindFirstChild("RaidMenuConfig")
+        if mod then RaidMenuConfig = require(mod) end
+    end)
+
+    local RaidModes = nil
+    pcall(function()
+        local mod = ReplicatedStorage.Shared.Configs:FindFirstChild("RaidModes")
+        if mod then RaidModes = require(mod) end
+    end)
+
+    local setThreadIdentity = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    local function EnsureHighId()
+        if type(setThreadIdentity) == "function" then
+            pcall(setThreadIdentity, 8)
+        end
+    end
+
+    local RAID_PLACE_IDS = {
+        [81659831134127] = true,
+        [81212035484078] = true,
+    }
+    if RaidMenuConfig and type(RaidMenuConfig.Raids) == "table" then
+        for _, r in ipairs(RaidMenuConfig.Raids) do
+            if type(r) == "table" and tonumber(r.PlaceId) then
+                RAID_PLACE_IDS[tonumber(r.PlaceId)] = true
+            end
+        end
+    end
+
+    local RAID = {
+        RaidName = (RaidMenuConfig and RaidMenuConfig.Raids and RaidMenuConfig.Raids[1] and RaidMenuConfig.Raids[1].Name) or "Infinite Train",
+        InRaid = false,
+        Wave = 0,
+        BestWave = 0,
+        EnemiesLeft = 0,
+        TimerText = "--:--",
+        Runs = 0,
+        ActiveMode = "Normal",
+        Status = "ปิดใช้งาน (Idle)",
+        LastAttempt = 0,
+        LastReplay = 0,
+        LastAutoPush = 0,
+        LastIntro = 0,
+        LastWaveAt = 0,
+        Hud = {},
+    }
+
+    local MODE_LABEL_TO_KEY = {
+        ["Auto (ระดับสูงสุดที่ปลดล็อก)"] = "AutoHighest",
+        ["Normal (x1 Luck)"] = "Normal",
+        ["Hard (x10 Luck — ต้องเคลียร์ Normal 3 รอบ)"] = "Hard",
+        ["Nightmare (x100 Luck — ต้องเคลียร์ Hard 10 รอบ)"] = "Nightmare",
+    }
+
+    local MODE_KEY_TO_LABEL = {
+        AutoHighest = "Auto (ระดับสูงสุดที่ปลดล็อก)",
+        Normal = "Normal (x1 Luck)",
+        Hard = "Hard (x10 Luck — ต้องเคลียร์ Normal 3 รอบ)",
+        Nightmare = "Nightmare (x100 Luck — ต้องเคลียร์ Hard 10 รอบ)",
+    }
+
+    local function FormatRaidPartyName(modeName)
+        if RaidModes and type(RaidModes.Party) == "function" then
+            local ok, res = pcall(RaidModes.Party, RAID.RaidName, modeName)
+            if ok and type(res) == "string" then return res end
+        end
+        if modeName == "Hard" or modeName == "Nightmare" then
+            return RAID.RaidName .. " (" .. modeName .. ")"
+        end
+        return RAID.RaidName
+    end
+
+    local function GetRaidLockInfo(modeName)
+        if not RaidMenuConfig or type(RaidMenuConfig.Locked) ~= "function" then
+            return nil
+        end
+        local okD, pData = pcall(function() return PlayerData and PlayerData.Get and PlayerData.Get() end)
+        if not okD or type(pData) ~= "table" then return nil end
+        local okL, lockInfo = pcall(RaidMenuConfig.Locked, pData, FormatRaidPartyName(modeName))
+        if okL then return lockInfo end
+        return nil
+    end
+
+    local function ResolveEffectiveRaidMode()
+        local chosen = Config.RaidMode or "AutoHighest"
+        if chosen == "AutoHighest" then
+            for _, m in ipairs({ "Nightmare", "Hard", "Normal" }) do
+                if not GetRaidLockInfo(m) then
+                    return m, nil
+                end
+            end
+            return "Normal", nil
+        end
+        local lock = GetRaidLockInfo(chosen)
+        return chosen, lock
+    end
+
+    local function RefreshRaidHud()
+        local hud = PlayerGui and (PlayerGui:FindFirstChild("DungeonHud") or PlayerGui:FindFirstChild("RaidHud"))
+        local cache = RAID.Hud
+        if cache.hud == hud then return hud end
+
+        cache.hud = hud
+        cache.waveLabel = nil
+        cache.floorLabel = nil
+        cache.timerLabel = nil
+        cache.replayButton = nil
+
+        if not hud then return nil end
+
+        local top = hud:FindFirstChild("Top")
+        local waveBar = top and top:FindFirstChild("Wave")
+        cache.waveLabel = waveBar and waveBar:FindFirstChild("Text")
+
+        local floorBar = top and top:FindFirstChild("Floor")
+        cache.floorLabel = floorBar and floorBar:FindFirstChild("Text")
+
+        local timerBar = top and top:FindFirstChild("Timer")
+        cache.timerLabel = timerBar and timerBar:FindFirstChild("Text")
+
+        local function bindEndFrame(frame)
+            if not frame or not frame:IsA("GuiObject") then return end
+            local card = frame:FindFirstChild("Card") or frame
+            local actions = card:FindFirstChild("Actions") or card
+            local btn = actions:FindFirstChild("Replay") or actions:FindFirstChild("Retry") or actions:FindFirstChild("PlayAgain")
+            if btn and not cache.replayButton then
+                cache.replayButton = btn
+            end
+            local conn = frame:GetPropertyChangedSignal("Visible"):Connect(function()
+                if getgenv()._AnimePackRaidRunId ~= myRaidRunId then return end
+                if frame.Visible and Config.RaidAuto and Config.RaidAutoReplay and RAID.InRaid then
+                    task.delay(1.5, function()
+                        if getgenv()._AnimePackRaidRunId ~= myRaidRunId then return end
+                        if Config.RaidAuto and Config.RaidAutoReplay then
+                            RAID.Replay()
+                        end
+                    end)
+                end
+            end)
+            table.insert(raidConns, conn)
+        end
+
+        bindEndFrame(hud:FindFirstChild("Defeat"))
+        bindEndFrame(hud:FindFirstChild("Victory"))
+        bindEndFrame(hud:FindFirstChild("Rewards"))
+
+        return hud
+    end
+
+    local function IsInsideRaid()
+        if RAID_PLACE_IDS[game.PlaceId] then
+            return true
+        end
+        local label = RAID.Hud.floorLabel
+        if label then
+            local up = string.upper(tostring(label.Text))
+            if string.find(up, "TRAIN") or string.find(up, "RAID") then
+                return true
+            end
+        end
+        for _, child in ipairs(Workspace:GetChildren()) do
+            local lo = string.lower(child.Name)
+            if string.find(lo, "mugentrain") or string.find(lo, "infinitetrain") then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function ReadRaidProgress()
+        RefreshRaidHud()
+        RAID.InRaid = IsInsideRaid()
+
+        local waveLabel = RAID.Hud.waveLabel
+        local text = waveLabel and tostring(waveLabel.Text) or ""
+        local wave, left = string.match(text, "[Ww][Aa][Vv][Ee]%s*(%d+)%s*[^%d]*(%d+)%s*[Ll][Ee][Ff][Tt]")
+        if not wave then wave = string.match(text, "[Ww][Aa][Vv][Ee]%s*(%d+)") end
+
+        if wave then
+            RAID.Wave = tonumber(wave) or RAID.Wave
+            RAID.LastWaveAt = os.clock()
+            if RAID.Wave > RAID.BestWave then RAID.BestWave = RAID.Wave end
+        end
+        if left then RAID.EnemiesLeft = tonumber(left) or RAID.EnemiesLeft end
+
+        local timerLabel = RAID.Hud.timerLabel
+        if timerLabel then RAID.TimerText = tostring(timerLabel.Text) end
+    end
+
+    function RAID.Replay()
+        if os.clock() - RAID.LastReplay < 3 then return false end
+        RAID.LastReplay = os.clock()
+
+        local ok = ICFire("Towers", "Replay")
+        if not ok then ok = ICFire("Towers", "Restart") end
+        if not ok and RAID.Hud.replayButton then
+            ClickGuiButton(RAID.Hud.replayButton)
+            ok = true
+        end
+        if ok then RAID.Runs = RAID.Runs + 1 end
+        return ok
+    end
+
+    function RAID.Exit()
+        ICFire("Towers", "Exit")
+        ICInvoke("DungeonParty", "Leave")
+        RAID.InRaid = false
+    end
+
+    local function PushRaidAuto()
+        if os.clock() - RAID.LastAutoPush < 3 then return end
+        RAID.LastAutoPush = os.clock()
+
+        ICFire("Towers", "SetAuto", true)
+
+        local hud = RAID.Hud.hud
+        local bottom = hud and hud:FindFirstChild("Bottom")
+        local controls = bottom and bottom:FindFirstChild("Controls")
+        local autoButton = controls and controls:FindFirstChild("Auto")
+        local autoText = autoButton and autoButton:FindFirstChild("Text")
+        if autoText and tostring(autoText.Text) == "AUTO: OFF" then
+            ClickGuiButton(autoButton)
+        end
+    end
+
+    function RAID.Enter()
+        if IsInsideRaid() then return false, "อยู่ใน Infinite Train Raid อยู่แล้ว" end
+
+        local cooldown = 6
+        local waited = os.clock() - RAID.LastAttempt
+        if waited < cooldown then
+            return false, string.format("รอคูลดาวน์อีก %ds", math.max(1, cooldown - math.floor(waited)))
+        end
+        RAID.LastAttempt = os.clock()
+
+        local modeName, lockInfo = ResolveEffectiveRaidMode()
+        RAID.ActiveMode = modeName
+        if lockInfo then
+            local msg = string.format("โหมด %s ยังไม่ปลดล็อก (ต้องเคลียร์ %s %d/%d รอบ)", modeName, tostring(lockInfo.Mode), tonumber(lockInfo.Have) or 0, tonumber(lockInfo.Need) or 0)
+            return false, msg
+        end
+
+        local ids = nil
+        local teamOk = false
+
+        if Config.AutoEquipBestTeam and EnsureBestTeamReady then
+            local okReady, countOrErr, readyIds = EnsureBestTeamReady()
+            if not okReady then
+                local cap = (GetTeamCap and GetTeamCap()) or 4
+                return false, string.format("ทีมยังไม่ครบ %d ตัว (%d/%d) — ใส่ให้ครบก่อนลง Raid", cap, tonumber(countOrErr) or 0, cap)
+            end
+            ids = readyIds
+            teamOk = true
+            task.wait(0.2)
+        end
+
+        if Config.AutoEquipBestGear and EquipBestGear then
+            pcall(EquipBestGear)
+            task.wait(0.15)
+        end
+
+        if not ids then
+            ids = ICGetTeamIds()
+            if #ids == 0 then return false, "ไม่มีตัวละครในทีม (Pick at least one unit)" end
+
+            local okTeam, teamResult = SetTeam(ids)
+            teamOk = okTeam and not (type(teamResult) == "table" and teamResult.Success == false)
+        end
+
+        if not teamOk then
+            return false, "ตั้งทีมไม่สำเร็จ (SetTeam failed) จะลองใหม่รอบถัดไป"
+        end
+        task.wait(0.6)
+
+        local partyName = FormatRaidPartyName(modeName)
+        local openResult = nil
+        for _ = 1, 2 do
+            local okOpen, result = ICInvoke("DungeonParty", "Open", partyName)
+            if okOpen and type(result) == "table" then
+                openResult = result
+                if result.Success or result.Message ~= "Slow down!" then break end
+            elseif okOpen then
+                openResult = nil
+                break
+            end
+            task.wait(0.7)
+        end
+
+        if type(openResult) == "table" and openResult.Success then
+            task.wait(0.6)
+            local okStart, startResult = ICInvoke("DungeonParty", "Start")
+            if okStart and type(startResult) == "table" and startResult.Success then
+                RAID.Runs = RAID.Runs + 1
+                return true, string.format("เข้า %s สำเร็จ!", partyName)
+            end
+            local message = (okStart and type(startResult) == "table" and startResult.Message) or "Start ไม่ตอบสนอง"
+            return false, "เริ่ม Raid ไม่สำเร็จ: " .. tostring(message)
+        end
+
+        local errMsg = (type(openResult) == "table" and openResult.Message) or "เปิดปาร์ตี้ Raid ไม่สำเร็จ"
+        return false, tostring(errMsg)
+    end
+
+    local function StepRaid()
+        ReadRaidProgress()
+
+        if RAID.InRaid and Config.RaidStopAtWave then
+            local target = tonumber(Config.RaidStopWave) or 0
+            if target > 0 and (os.clock() - RAID.LastWaveAt) < 5 and RAID.Wave >= target then
+                RAID.Status = string.format("ถึง Wave %d — ออกจาก Raid", RAID.Wave)
+                RAID.Exit()
+                return
+            end
+        end
+
+        if not Config.RaidAuto then
+            RAID.Status = "ปิดใช้งาน (Idle)"
+            return
+        end
+
+        if RAID.InRaid then
+            if Config.RaidSkipIntro and (os.clock() - RAID.LastIntro) > 1 then
+                RAID.LastIntro = os.clock()
+                ICFire("Towers", "IntroDone")
+            end
+            PushRaidAuto()
+            RAID.Status = string.format("กำลังลุย Raid (%s) • Wave %d • เหลือ %d ตัว", tostring(RAID.ActiveMode), RAID.Wave, RAID.EnemiesLeft)
+            return
+        end
+
+        if not Config.RaidAutoEnter then
+            RAID.Status = "อยู่นอก Raid (ปิด Auto Enter)"
+            return
+        end
+
+        local _, message = RAID.Enter()
+        RAID.Status = message
+    end
+
+    local RaidTab = Window:Tab({
+        Title = "Infinite Train Raid",
+        Desc = "Infinite Train Raid (🚂) — Normal / Hard / Nightmare",
+        Icon = "solar:fire-bold",
+        IconColor = Color3.fromHex("#F97316"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    local RaidStatusLabel = RaidTab:Paragraph({
+        Title = "Infinite Train Raid Status",
+        Desc = "สถานะ: ปิดใช้งาน (Idle)",
+    })
+
+    local RaidProgressLabel = RaidTab:Paragraph({
+        Title = "Progress: -",
+        Desc = "รอข้อมูล...",
+    })
+
+    RaidTab:Section({ Title = "Raid Automation (ระบบลง Raid อัตโนมัติ)", Icon = "solar:fire-bold" })
+
+    RaidTab:Toggle({
+        Title = "Auto Infinite Train Raid (เปิดระบบอัตโนมัติ)",
+        Desc = "สร้างปาร์ตี้เข้า Infinite Train Raid, เปิด Auto Attack, ข้าม Intro และ Replay อัตโนมัติ",
+        Value = Config.RaidAuto == true,
+        Callback = function(v)
+            Config.RaidAuto = v
+            SaveConfig()
+        end,
+    })
+
+    RaidTab:Dropdown({
+        Title = "ระดับความยาก (Raid Difficulty)",
+        Desc = "โหมด Auto จะเลือกระดับสูงสุดที่ปลดล็อกให้อัตโนมัติ (Nightmare -> Hard -> Normal)",
+        Multi = false,
+        Values = {
+            "Auto (ระดับสูงสุดที่ปลดล็อก)",
+            "Normal (x1 Luck)",
+            "Hard (x10 Luck — ต้องเคลียร์ Normal 3 รอบ)",
+            "Nightmare (x100 Luck — ต้องเคลียร์ Hard 10 รอบ)",
+        },
+        Value = MODE_KEY_TO_LABEL[Config.RaidMode or "AutoHighest"] or "Auto (ระดับสูงสุดที่ปลดล็อก)",
+        Callback = function(selected)
+            local key = MODE_LABEL_TO_KEY[selected]
+            if key then
+                Config.RaidMode = key
+                SaveConfig()
+            end
+        end,
+    })
+
+    RaidTab:Toggle({
+        Title = "Auto Enter From Lobby (เข้า Raid อัตโนมัติ)",
+        Desc = "สร้างปาร์ตี้และเข้า Infinite Train อัตโนมัติเมื่ออยู่นอก Raid",
+        Value = Config.RaidAutoEnter ~= false,
+        Callback = function(v)
+            Config.RaidAutoEnter = v
+            SaveConfig()
+        end,
+    })
+
+    RaidTab:Toggle({
+        Title = "Auto Replay (เล่นซ้ำอัตโนมัติเมื่อจบ/แพ้)",
+        Desc = "กด Replay อัตโนมัติเมื่อจบหรือแพ้ใน Raid",
+        Value = Config.RaidAutoReplay ~= false,
+        Callback = function(v)
+            Config.RaidAutoReplay = v
+            SaveConfig()
+        end,
+    })
+
+    RaidTab:Toggle({
+        Title = "Auto Skip Intro (ข้าม Intro อัตโนมัติ)",
+        Desc = "ส่งคำสั่ง IntroDone อัตโนมัติเมื่อเข้า Raid",
+        Value = Config.RaidSkipIntro ~= false,
+        Callback = function(v)
+            Config.RaidSkipIntro = v
+            SaveConfig()
+        end,
+    })
+
+    RaidTab:Section({ Title = "Stop Wave & Controls", Icon = "solar:settings-bold" })
+
+    RaidTab:Toggle({
+        Title = "Stop At Target Wave (ออกเมื่อถึง Wave)",
+        Desc = "ออกจาก Raid อัตโนมัติเมื่อถึง Wave ที่กำหนด (Raid มีทั้งหมด 10 Waves)",
+        Value = Config.RaidStopAtWave == true,
+        Callback = function(v)
+            Config.RaidStopAtWave = v
+            SaveConfig()
+        end,
+    })
+
+    RaidTab:Input({
+        Title = "Target Stop Wave",
+        Desc = "กำหนด Wave ที่ต้องการให้ออก (1-10)",
+        Placeholder = "10",
+        Value = tostring(Config.RaidStopWave or 10),
+        Callback = function(txt)
+            local n = tonumber(txt)
+            if n and n >= 1 and n <= 999999 then
+                Config.RaidStopWave = math.floor(n)
+                SaveConfig()
+            end
+        end,
+    })
+
+    RaidTab:Button({
+        Title = "เข้า Infinite Train Raid เดี๋ยวนี้ (Enter Now)",
+        Desc = "สร้างปาร์ตี้และเข้า Infinite Train Raid ตามระดับที่เลือกทันที",
+        Callback = function()
+            task.spawn(function()
+                local ok, msg = RAID.Enter()
+                RAID.Status = msg
+                if WindUI and WindUI.Notify then
+                    pcall(function()
+                        EnsureHighId()
+                        WindUI:Notify({
+                            Title = ok and "Infinite Train Raid" or "ยังไม่เข้า Raid",
+                            Content = tostring(msg),
+                            Duration = 4,
+                        })
+                    end)
+                end
+            end)
+        end,
+    })
+
+    RaidTab:Button({
+        Title = "Replay รอบใหม่ (Replay Now)",
+        Desc = "สั่ง Replay ทันทีเมื่ออยู่ใน Raid",
+        Callback = function()
+            task.spawn(RAID.Replay)
+        end,
+    })
+
+    RaidTab:Button({
+        Title = "ออกจาก Raid (Exit)",
+        Desc = "ออกจาก Raid และปาร์ตี้ทันที",
+        Callback = function()
+            task.spawn(RAID.Exit)
+        end,
+    })
+
+    while getgenv()._AnimePackRaidRunId == myRaidRunId do
+        pcall(StepRaid)
+        pcall(function()
+            EnsureHighId()
+            local effMode, lockInfo = ResolveEffectiveRaidMode()
+            RAID.ActiveMode = effMode
+            local placeTag = RAID.InRaid and " [อยู่ใน Raid]" or " [อยู่นอก Raid]"
+            local lockText = lockInfo and string.format(" (ล็อก: ต้องเคลียร์ %s %d/%d)", tostring(lockInfo.Mode), tonumber(lockInfo.Have) or 0, tonumber(lockInfo.Need) or 0) or ""
+
+            if RaidStatusLabel and RaidStatusLabel.SetTitle then
+                RaidStatusLabel:SetTitle("Infinite Train Raid (" .. tostring(effMode) .. ")" .. placeTag)
+                RaidStatusLabel:SetDesc("สถานะ: " .. tostring(RAID.Status) .. lockText)
+            end
+            if RaidProgressLabel and RaidProgressLabel.SetTitle then
+                RaidProgressLabel:SetTitle(string.format(
+                    "Wave %d / 10 • เหลือ %d ตัว • รอบ: %d",
+                    RAID.Wave, RAID.EnemiesLeft, RAID.Runs
+                ))
+                RaidProgressLabel:SetDesc(string.format(
+                    "เวลา: %s • Best Wave: %d • ระดับที่เลือก: %s",
+                    tostring(RAID.TimerText), RAID.BestWave, tostring(Config.RaidMode or "AutoHighest")
+                ))
+            end
+        end)
+        task.wait(0.75)
     end
 end)
 
