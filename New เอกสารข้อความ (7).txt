@@ -788,6 +788,24 @@ getgenv().AnimePackFarmConfig = getgenv().AnimePackFarmConfig or {
 
     RaidStopWave = 10,
 
+    -- Per-Dungeon Auto Use Ult (independent per dungeon)
+
+    ICAutoUseUlt = false,
+
+    ValleyAutoUseUlt = false,
+
+    GhoulAutoUseUlt = false,
+
+    RaidAutoUseUlt = false,
+
+    -- Auto Roll Traits (All Inventory Units -> Top 3 Traits, x4 Speed)
+
+    AutoRollTraits = false,
+
+    TraitRollSpeed = 4,
+
+    TraitIncludePlaced = true,
+
     -- Auto Rejoin & Auto Codes
 
     AutoRejoin = false,
@@ -1255,6 +1273,24 @@ local function SaveConfig()
 
             RaidStopWave = Config.RaidStopWave or 10,
 
+            -- Per-Dungeon Auto Use Ult
+
+            ICAutoUseUlt = Config.ICAutoUseUlt == true,
+
+            ValleyAutoUseUlt = Config.ValleyAutoUseUlt == true,
+
+            GhoulAutoUseUlt = Config.GhoulAutoUseUlt == true,
+
+            RaidAutoUseUlt = Config.RaidAutoUseUlt == true,
+
+            -- Auto Roll Traits
+
+            AutoRollTraits = Config.AutoRollTraits == true,
+
+            TraitRollSpeed = Config.TraitRollSpeed or 4,
+
+            TraitIncludePlaced = Config.TraitIncludePlaced ~= false,
+
             -- Auto Rejoin & Auto Codes
 
             AutoRejoin = Config.AutoRejoin == true,
@@ -1556,6 +1592,26 @@ local function LoadConfig()
                 local raidWave = tonumber(data.RaidStopWave)
 
                 if raidWave and raidWave >= 1 and raidWave <= 999999 then Config.RaidStopWave = math.floor(raidWave) end
+
+                -- Per-Dungeon Auto Use Ult
+
+                if type(data.ICAutoUseUlt) == "boolean" then Config.ICAutoUseUlt = data.ICAutoUseUlt end
+
+                if type(data.ValleyAutoUseUlt) == "boolean" then Config.ValleyAutoUseUlt = data.ValleyAutoUseUlt end
+
+                if type(data.GhoulAutoUseUlt) == "boolean" then Config.GhoulAutoUseUlt = data.GhoulAutoUseUlt end
+
+                if type(data.RaidAutoUseUlt) == "boolean" then Config.RaidAutoUseUlt = data.RaidAutoUseUlt end
+
+                -- Auto Roll Traits
+
+                if type(data.AutoRollTraits) == "boolean" then Config.AutoRollTraits = data.AutoRollTraits end
+
+                local trSpeed = tonumber(data.TraitRollSpeed)
+
+                if trSpeed == 1 or trSpeed == 2 or trSpeed == 4 then Config.TraitRollSpeed = trSpeed end
+
+                if type(data.TraitIncludePlaced) == "boolean" then Config.TraitIncludePlaced = data.TraitIncludePlaced end
 
                 -- Auto Rejoin & Auto Codes
 
@@ -5430,13 +5486,113 @@ local nextUltCheck = 0
 
 getgenv()._AnimeAutoUltConn = RunService.Heartbeat:Connect(function()
 
-    if not Config.AutoUseUlt or not IsInDungeon() or os.clock() < nextUltCheck then
+    if os.clock() < nextUltCheck then
 
         return
 
     end
 
-    nextUltCheck = os.clock() + 0.75
+    nextUltCheck = os.clock() + 0.5
+
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+
+    local hud = gui and (gui:FindFirstChild("DungeonHud") or gui:FindFirstChild("RaidHud"))
+
+    if not hud or not hud:IsA("ScreenGui") or not hud.Enabled then return end
+
+    local bottom = hud:FindFirstChild("Bottom")
+
+    local bar = bottom and bottom:FindFirstChild("UnitBar")
+
+    if not bar then return end
+
+    -- Detect which dungeon/raid is currently active and check its own independent AutoUseUlt toggle
+
+    local top = hud:FindFirstChild("Top")
+
+    local floorBar = top and top:FindFirstChild("Floor")
+
+    local floorLabel = floorBar and floorBar:FindFirstChild("Text")
+
+    local floorText = floorLabel and string.upper(tostring(floorLabel.Text)) or ""
+
+    local ultEnabled = false
+
+    local pid = game.PlaceId
+
+    if pid == 81659831134127 or pid == 81212035484078
+        or string.find(floorText, "TRAIN") or string.find(floorText, "RAID")
+        or Workspace:FindFirstChild("MugenTrain") or Workspace:FindFirstChild("InfiniteTrain") then
+
+        ultEnabled = Config.RaidAutoUseUlt == true
+
+    elseif string.find(floorText, "GHOUL") then
+
+        ultEnabled = Config.GhoulAutoUseUlt == true
+
+    elseif string.find(floorText, "VALLEY") then
+
+        ultEnabled = Config.ValleyAutoUseUlt == true
+
+    elseif string.find(floorText, "CASTLE") or string.find(floorText, "INFINITY") then
+
+        ultEnabled = Config.ICAutoUseUlt == true
+
+    elseif IsInDungeon() then
+
+        -- Fallback: check workspace names for sub-places before defaulting to Double Dungeons
+
+        local matched = false
+
+        for _, child in ipairs(Workspace:GetChildren()) do
+
+            local lo = string.lower(child.Name)
+
+            if string.find(lo, "ghoul") then
+
+                ultEnabled = Config.GhoulAutoUseUlt == true
+
+                matched = true
+
+                break
+
+            elseif string.find(lo, "valley") then
+
+                ultEnabled = Config.ValleyAutoUseUlt == true
+
+                matched = true
+
+                break
+
+            elseif string.find(lo, "infinity") or string.find(lo, "castle") then
+
+                ultEnabled = Config.ICAutoUseUlt == true
+
+                matched = true
+
+                break
+
+            elseif string.find(lo, "mugentrain") or string.find(lo, "infinitetrain") then
+
+                ultEnabled = Config.RaidAutoUseUlt == true
+
+                matched = true
+
+                break
+
+            end
+
+        end
+
+        if not matched then
+
+            ultEnabled = Config.AutoUseUlt == true
+
+        end
+
+    end
+
+    if not ultEnabled then return end
 
     local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
 
@@ -5444,7 +5600,7 @@ getgenv()._AnimeAutoUltConn = RunService.Heartbeat:Connect(function()
 
     local controllers = client and client:FindFirstChild("Controllers")
 
-    local hudController = controllers and controllers:FindFirstChild("DungeonHud")
+    local hudController = controllers and (controllers:FindFirstChild("DungeonHud") or controllers:FindFirstChild("RaidHud"))
 
     local moduleScript = hudController and hudController:FindFirstChild("DungeonUlt")
 
@@ -5460,17 +5616,7 @@ getgenv()._AnimeAutoUltConn = RunService.Heartbeat:Connect(function()
 
     end
 
-    local gui = LocalPlayer:FindFirstChild("PlayerGui")
-
-    local hud = gui and gui:FindFirstChild("DungeonHud")
-
-    local bottom = hud and hud:FindFirstChild("Bottom")
-
-    local bar = bottom and bottom:FindFirstChild("UnitBar")
-
-    if not hud or not hud:IsA("ScreenGui") or not hud.Enabled or not bar then return end
-
-    for slot = 1, 4 do
+    for slot = 1, 6 do
 
         local card = bar:FindFirstChild("Slot" .. slot)
 
@@ -8794,6 +8940,16 @@ ICTab:Toggle({
     end,
 })
 
+ICTab:Toggle({
+    Title = "Auto Use Ult (กดอัลติอัตโนมัติใน Infinity Castle)",
+    Desc = "กดใช้อัลติทุก Slot ทันทีเมื่อเกจเต็ม (แยกเปิด-ปิดอิสระเฉพาะ Infinity Castle)",
+    Value = Config.ICAutoUseUlt == true,
+    Callback = function(value)
+        Config.ICAutoUseUlt = value
+        SaveConfig()
+    end,
+})
+
 ICTab:Section({ Title = "Exit Gates (เงื่อนไขออกอัตโนมัติ)", Icon = "solar:logout-2-bold" })
 
 ICTab:Toggle({
@@ -9336,6 +9492,16 @@ VALLEY.Tab:Toggle({
     Value = Config.ValleySkipIntro ~= false,
     Callback = function(value)
         Config.ValleySkipIntro = value
+        SaveConfig()
+    end,
+})
+
+VALLEY.Tab:Toggle({
+    Title = "Auto Use Ult (กดอัลติอัตโนมัติใน Valley Of The End)",
+    Desc = "กดใช้อัลติทุก Slot ทันทีเมื่อเกจเต็ม (แยกเปิด-ปิดอิสระเฉพาะ Valley Of The End)",
+    Value = Config.ValleyAutoUseUlt == true,
+    Callback = function(value)
+        Config.ValleyAutoUseUlt = value
         SaveConfig()
     end,
 })
@@ -11699,6 +11865,16 @@ task.spawn(function()
         end,
     })
 
+    GhoulTab:Toggle({
+        Title = "Auto Use Ult (กดอัลติอัตโนมัติใน Ghoul's Playground)",
+        Desc = "กดใช้อัลติทุก Slot ทันทีเมื่อเกจเต็ม (แยกเปิด-ปิดอิสระเฉพาะ Ghoul's Playground)",
+        Value = Config.GhoulAutoUseUlt == true,
+        Callback = function(v)
+            Config.GhoulAutoUseUlt = v
+            SaveConfig()
+        end,
+    })
+
     GhoulTab:Section({ Title = "Stop Wave & Controls", Icon = "solar:settings-bold" })
 
     GhoulTab:Toggle({
@@ -12227,6 +12403,16 @@ task.spawn(function()
         end,
     })
 
+    RaidTab:Toggle({
+        Title = "Auto Use Ult (กดอัลติอัตโนมัติใน Infinite Train Raid)",
+        Desc = "กดใช้อัลติทุก Slot ทันทีเมื่อเกจเต็ม (แยกเปิด-ปิดอิสระเฉพาะ Infinite Train Raid)",
+        Value = Config.RaidAutoUseUlt == true,
+        Callback = function(v)
+            Config.RaidAutoUseUlt = v
+            SaveConfig()
+        end,
+    })
+
     RaidTab:Section({ Title = "Stop Wave & Controls", Icon = "solar:settings-bold" })
 
     RaidTab:Toggle({
@@ -12315,6 +12501,320 @@ task.spawn(function()
             end
         end)
         task.wait(0.75)
+    end
+end)
+
+-- ============================================================================
+-- AUTO ROLL TRAITS (ALL INVENTORY UNITS -> TOP 3 TRAITS, x4 SPEED)
+-- ============================================================================
+task.spawn(function()
+    local myTraitRunId = (getgenv()._AnimePackTraitRunId or 0) + 1
+    getgenv()._AnimePackTraitRunId = myTraitRunId
+
+    local TraitConfig = nil
+    pcall(function()
+        local mod = ReplicatedStorage.Shared.Configs:FindFirstChild("TraitConfig")
+        if mod then TraitConfig = require(mod) end
+    end)
+
+    local TraitUtil = nil
+    pcall(function()
+        local mod = ReplicatedStorage.Shared.Utilities:FindFirstChild("TraitUtil")
+        if mod then TraitUtil = require(mod) end
+    end)
+
+    local setThreadIdentity = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    local function EnsureHighId()
+        if type(setThreadIdentity) == "function" then
+            pcall(setThreadIdentity, 8)
+        end
+    end
+
+    -- Build the Top 3 Traits set dynamically from the last 3 entries of TraitConfig.Order
+    -- (Currently: Seraphim [Immortal], Hellfire [Supreme], Godslayer [Boundless])
+    local TOP3_TRAIT_SET = {}
+    local TOP3_TRAIT_NAMES = {}
+    if TraitConfig and type(TraitConfig.Order) == "table" and #TraitConfig.Order >= 3 then
+        local total = #TraitConfig.Order
+        for i = total - 2, total do
+            local tId = TraitConfig.Order[i]
+            if type(tId) == "string" then
+                TOP3_TRAIT_SET[tId] = true
+                local disp = (TraitUtil and type(TraitUtil.GetDisplayName) == "function" and TraitUtil.GetDisplayName(tId)) or tId
+                table.insert(TOP3_TRAIT_NAMES, disp)
+            end
+        end
+    else
+        TOP3_TRAIT_SET = { Seraphim = true, Hellfire = true, Godslayer = true }
+        TOP3_TRAIT_NAMES = { "Seraphim", "Hellfire", "Godslayer" }
+    end
+
+    local SPEED_LABEL_TO_NUM = {
+        ["x4 เร็วสุด (ข้ามแอนิเมชัน ~0.16s/รอบ)"] = 4,
+        ["x2 เร็ว (~0.32s/รอบ)"] = 2,
+        ["x1 ปกติ (~0.64s/รอบ)"] = 1,
+    }
+
+    local SPEED_NUM_TO_LABEL = {
+        [4] = "x4 เร็วสุด (ข้ามแอนิเมชัน ~0.16s/รอบ)",
+        [2] = "x2 เร็ว (~0.32s/รอบ)",
+        [1] = "x1 ปกติ (~0.64s/รอบ)",
+    }
+
+    local TRAIT = {
+        Status = "ปิดใช้งาน (Idle)",
+        TotalRolls = 0,
+        TotalHits = 0,
+        CurrentUnit = "-",
+        LastTrait = "-",
+        TotalUnits = 0,
+        DoneUnits = 0,
+        RemainingUnits = 0,
+        Rolling = false,
+    }
+
+    local function GetTraitRerolls()
+        if not PlayerData or type(PlayerData.Get) ~= "function" then return 0 end
+        local key = (TraitConfig and TraitConfig.DataName) or "TraitRerolls"
+        local ok, val = pcall(PlayerData.Get, key)
+        if not ok then return 0 end
+        return math.max(0, math.floor(tonumber(val) or 0))
+    end
+
+    local function GetRollCost()
+        return (TraitConfig and tonumber(TraitConfig.RollCost)) or 5
+    end
+
+    local function GetRollDelay()
+        local minRate = (TraitConfig and tonumber(TraitConfig.RateLimit)) or 0.15
+        local spd = tonumber(Config.TraitRollSpeed) or 4
+        if spd == 4 then
+            return math.max(minRate + 0.01, 0.16)
+        elseif spd == 2 then
+            return math.max(minRate + 0.01, 0.32)
+        end
+        return math.max(minRate + 0.01, 0.64)
+    end
+
+    local function GetAllInventoryUnits()
+        local units = {}
+        if not PlayerData or type(PlayerData.Get) ~= "function" or not PacksConfig or not CharacterConfig then
+            return units
+        end
+        local ok, inv = pcall(PlayerData.Get, "Inventory")
+        local packs = ok and type(inv) == "table" and inv.Packs or nil
+        if type(packs) ~= "table" then return units end
+
+        local buckets = Config.TraitIncludePlaced ~= false and { "Backpack", "Placed" } or { "Backpack" }
+        local seenId = {}
+        for _, bucket in ipairs(buckets) do
+            local arr = packs[bucket]
+            if type(arr) == "table" then
+                for _, rec in pairs(arr) do
+                    if type(rec) == "table"
+                        and type(rec.Id) == "string"
+                        and not seenId[rec.Id]
+                        and PacksConfig.IsCharacter(rec)
+                        and rec.OpeningCommittedAt == nil
+                        and type(rec.CharacterName) == "string"
+                        and CharacterConfig.Get(rec.CharacterName) then
+                        seenId[rec.Id] = true
+                        table.insert(units, rec)
+                    end
+                end
+            end
+        end
+
+        -- Sort strongest units first (highest Income first)
+        local incomeCache = {}
+        for _, rec in ipairs(units) do
+            local okInc, inc = pcall(CharacterConfig.Income, rec)
+            incomeCache[rec] = (okInc and tonumber(inc)) or 0
+        end
+        table.sort(units, function(a, b)
+            return (incomeCache[a] or 0) > (incomeCache[b] or 0)
+        end)
+
+        return units
+    end
+
+    local function FindNextUnitToRoll()
+        local allUnits = GetAllInventoryUnits()
+        local total = #allUnits
+        local done = 0
+        local nextTarget = nil
+
+        for _, rec in ipairs(allUnits) do
+            if type(rec.Trait) == "string" and TOP3_TRAIT_SET[rec.Trait] then
+                done = done + 1
+            elseif not nextTarget then
+                nextTarget = rec
+            end
+        end
+
+        TRAIT.TotalUnits = total
+        TRAIT.DoneUnits = done
+        TRAIT.RemainingUnits = total - done
+        return nextTarget
+    end
+
+    local function RollOneStep()
+        if TRAIT.Rolling then return end
+        if not TraitConfig or not Remotes then
+            TRAIT.Status = "TraitConfig/Remotes ไม่พร้อม"
+            return
+        end
+
+        local target = FindNextUnitToRoll()
+        if not target then
+            TRAIT.CurrentUnit = "-"
+            if TRAIT.TotalUnits == 0 then
+                TRAIT.Status = "ไม่พบตัวละครในกระเป๋า"
+            else
+                TRAIT.Status = string.format("ครบทุกตัวแล้ว! (%d/%d ตัวติด 3 บัฟสุดท้ายแล้ว)", TRAIT.DoneUnits, TRAIT.TotalUnits)
+            end
+            return
+        end
+
+        local cost = GetRollCost()
+        local rerolls = GetTraitRerolls()
+        local dispName = (CharacterConfig and type(CharacterConfig.GetDisplayName) == "function" and CharacterConfig.GetDisplayName(target.CharacterName)) or target.CharacterName
+        TRAIT.CurrentUnit = dispName
+
+        if rerolls < cost then
+            TRAIT.Status = string.format("Trait Reroll ไม่พอ (%d / ต้องใช้ %d) — รอของเพิ่ม...", rerolls, cost)
+            return
+        end
+
+        local ns = (TraitConfig.Remote and TraitConfig.Remote.Namespace) or "Traits"
+        local remName = (TraitConfig.Remote and TraitConfig.Remote.Roll) or "Roll"
+
+        TRAIT.Rolling = true
+        TRAIT.Status = string.format("กำลังสุ่ม %s (x%d) — เหลือ %d ตัว...", dispName, tonumber(Config.TraitRollSpeed) or 4, TRAIT.RemainingUnits)
+
+        local ok, res = pcall(function()
+            return Remotes.Get(ns, remName):Invoke(target.Id)
+        end)
+
+        TRAIT.Rolling = false
+
+        if ok and type(res) == "table" and res.Success then
+            TRAIT.TotalRolls = TRAIT.TotalRolls + 1
+            local newTrait = tostring(res.Trait or "-")
+            TRAIT.LastTrait = newTrait
+            target.Trait = res.Trait
+
+            if type(res.Trait) == "string" and TOP3_TRAIT_SET[res.Trait] then
+                TRAIT.TotalHits = TRAIT.TotalHits + 1
+                TRAIT.Status = string.format("ติด %s ให้ %s แล้ว! ข้ามไปตัวถัดไป...", newTrait, dispName)
+                if WindUI and WindUI.Notify then
+                    pcall(function()
+                        EnsureHighId()
+                        WindUI:Notify({
+                            Title = "สุ่ม Trait ติด 3 บัฟสุดท้าย!",
+                            Content = string.format("%s ได้ Trait: %s!", dispName, newTrait),
+                            Duration = 5,
+                        })
+                    end)
+                end
+            end
+        else
+            local reason = (ok and type(res) == "table" and tostring(res.Reason)) or "Failed"
+            TRAIT.Status = "สุ่มไม่สำเร็จ (" .. reason .. ") — ลองใหม่..."
+            task.wait(0.3)
+        end
+    end
+
+    local TraitTab = Window:Tab({
+        Title = "Auto Traits",
+        Desc = "สุ่ม Trait ทุกตัวในกระเป๋าจนติด 3 บัฟสุดท้าย (ความเร็วสูงสุด x4)",
+        Icon = "solar:magic-stick-3-bold",
+        IconColor = Color3.fromHex("#EC4899"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    local TraitStatusLabel = TraitTab:Paragraph({
+        Title = "Auto Traits: ปิดใช้งาน (Idle)",
+        Desc = "กำลังโหลดข้อมูล Trait...",
+    })
+
+    TraitTab:Section({ Title = "Auto Roll Traits (3 บัฟสุดท้าย)", Icon = "solar:magic-stick-3-bold" })
+
+    TraitTab:Toggle({
+        Title = "Auto สุ่ม Trait ทุกตัวในกระเป๋า (ติด 3 อันท้าย)",
+        Desc = "สุ่มทีละตัวเรียงจากตัวแรงสุด หยุดและข้ามไปตัวถัดไปทันทีที่ติด: " .. table.concat(TOP3_TRAIT_NAMES, " / "),
+        Value = Config.AutoRollTraits == true,
+        Callback = function(v)
+            Config.AutoRollTraits = v
+            SaveConfig()
+            TRAIT.Status = v and "เปิดใช้งาน — กำลังสแกนตัวละครในกระเป๋า..." or "ปิดใช้งาน (Idle)"
+        end,
+    })
+
+    TraitTab:Dropdown({
+        Title = "ความเร็วการสุ่ม (Roll Speed)",
+        Desc = "x4 = สุ่มรัวข้ามแอนิเมชันทุก 0.16 วินาที (เร็วสุดตามลิมิตเซิร์ฟเวอร์)",
+        Multi = false,
+        Values = {
+            "x4 เร็วสุด (ข้ามแอนิเมชัน ~0.16s/รอบ)",
+            "x2 เร็ว (~0.32s/รอบ)",
+            "x1 ปกติ (~0.64s/รอบ)",
+        },
+        Value = SPEED_NUM_TO_LABEL[tonumber(Config.TraitRollSpeed) or 4] or "x4 เร็วสุด (ข้ามแอนิเมชัน ~0.16s/รอบ)",
+        Callback = function(selected)
+            local spd = SPEED_LABEL_TO_NUM[selected]
+            if spd then
+                Config.TraitRollSpeed = spd
+                SaveConfig()
+            end
+        end,
+    })
+
+    TraitTab:Toggle({
+        Title = "รวมตัวที่วางบนฐานด้วย (Include Placed Units)",
+        Desc = "เปิด = สุ่มทั้งในกระเป๋าและที่วางบนฐาน | ปิด = สุ่มเฉพาะตัวที่อยู่ในกระเป๋า (Backpack)",
+        Value = Config.TraitIncludePlaced ~= false,
+        Callback = function(v)
+            Config.TraitIncludePlaced = v
+            SaveConfig()
+        end,
+    })
+
+    local lastUiAt = 0
+    while getgenv()._AnimePackTraitRunId == myTraitRunId do
+        if Config.AutoRollTraits then
+            pcall(RollOneStep)
+        else
+            pcall(FindNextUnitToRoll)
+        end
+
+        if os.clock() - lastUiAt >= 0.4 then
+            lastUiAt = os.clock()
+            pcall(function()
+                EnsureHighId()
+                local rerolls = GetTraitRerolls()
+                local cost = GetRollCost()
+                if TraitStatusLabel and TraitStatusLabel.SetTitle then
+                    TraitStatusLabel:SetTitle("Auto Traits [" .. (Config.AutoRollTraits and ("ON x" .. tostring(Config.TraitRollSpeed or 4)) or "OFF") .. "] • " .. tostring(TRAIT.Status))
+                    TraitStatusLabel:SetDesc(string.format(
+                        "เป้าหมาย (3 อันท้าย): %s\nความคืบหน้า: %d/%d ตัวติดแล้ว (เหลือ %d ตัว) | กำลังสุ่ม: %s (ล่าสุด: %s)\nTrait Rerolls: %d (ใช้ %d/รอบ) | สุ่มไปแล้ว: %d ครั้ง (ติดเป้า: %d ตัว)",
+                        table.concat(TOP3_TRAIT_NAMES, ", "),
+                        TRAIT.DoneUnits,
+                        TRAIT.TotalUnits,
+                        TRAIT.RemainingUnits,
+                        tostring(TRAIT.CurrentUnit),
+                        tostring(TRAIT.LastTrait),
+                        rerolls,
+                        cost,
+                        TRAIT.TotalRolls,
+                        TRAIT.TotalHits
+                    ))
+                end
+            end)
+        end
+
+        task.wait(Config.AutoRollTraits and GetRollDelay() or 1.0)
     end
 end)
 
