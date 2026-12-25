@@ -806,6 +806,16 @@ getgenv().AnimePackFarmConfig = getgenv().AnimePackFarmConfig or {
 
     TraitIncludePlaced = true,
 
+    -- Auto Syringe (Inject All Units)
+
+    AutoUseSyringe = false,
+
+    SelectedSyringe = "DemonicSyringe",
+
+    UniversalSyringeMutation = "Permafrost",
+
+    SyringeIncludePlaced = true,
+
     -- Auto Rejoin & Auto Codes
 
     AutoRejoin = false,
@@ -1291,6 +1301,16 @@ local function SaveConfig()
 
             TraitIncludePlaced = Config.TraitIncludePlaced ~= false,
 
+            -- Auto Syringe
+
+            AutoUseSyringe = Config.AutoUseSyringe == true,
+
+            SelectedSyringe = Config.SelectedSyringe or "DemonicSyringe",
+
+            UniversalSyringeMutation = Config.UniversalSyringeMutation or "Permafrost",
+
+            SyringeIncludePlaced = Config.SyringeIncludePlaced ~= false,
+
             -- Auto Rejoin & Auto Codes
 
             AutoRejoin = Config.AutoRejoin == true,
@@ -1612,6 +1632,16 @@ local function LoadConfig()
                 if trSpeed == 1 or trSpeed == 2 or trSpeed == 4 then Config.TraitRollSpeed = trSpeed end
 
                 if type(data.TraitIncludePlaced) == "boolean" then Config.TraitIncludePlaced = data.TraitIncludePlaced end
+
+                -- Auto Syringe
+
+                if type(data.AutoUseSyringe) == "boolean" then Config.AutoUseSyringe = data.AutoUseSyringe end
+
+                if type(data.SelectedSyringe) == "string" and data.SelectedSyringe ~= "" then Config.SelectedSyringe = data.SelectedSyringe end
+
+                if type(data.UniversalSyringeMutation) == "string" and data.UniversalSyringeMutation ~= "" then Config.UniversalSyringeMutation = data.UniversalSyringeMutation end
+
+                if type(data.SyringeIncludePlaced) == "boolean" then Config.SyringeIncludePlaced = data.SyringeIncludePlaced end
 
                 -- Auto Rejoin & Auto Codes
 
@@ -12585,6 +12615,19 @@ task.spawn(function()
         return (TraitConfig and tonumber(TraitConfig.RollCost)) or 5
     end
 
+    local function GetOwnedTraitSlots()
+        local slotsCfg = TraitConfig and TraitConfig.Slots
+        local maxSlots = (slotsCfg and tonumber(slotsCfg.Max)) or 3
+        local attrName = (slotsCfg and slotsCfg.Attribute) or "TraitSlots"
+        local dataName = (slotsCfg and slotsCfg.DataName) or "TraitSlots"
+        local val = LocalPlayer and tonumber(LocalPlayer:GetAttribute(attrName))
+        if not val and PlayerData and type(PlayerData.Get) == "function" then
+            local ok, d = pcall(PlayerData.Get, dataName)
+            if ok then val = tonumber(d) end
+        end
+        return math.clamp(math.floor(val or 1), 1, maxSlots), maxSlots
+    end
+
     local function GetRollDelay()
         local minRate = (TraitConfig and tonumber(TraitConfig.RateLimit)) or 0.15
         local spd = tonumber(Config.TraitRollSpeed) or 4
@@ -12688,9 +12731,10 @@ task.spawn(function()
 
         local ns = (TraitConfig.Remote and TraitConfig.Remote.Namespace) or "Traits"
         local remName = (TraitConfig.Remote and TraitConfig.Remote.Roll) or "Roll"
+        local ownedSlots = GetOwnedTraitSlots()
 
         TRAIT.Rolling = true
-        TRAIT.Status = string.format("กำลังสุ่ม %s (x%d) — เหลือ %d ตัว...", dispName, tonumber(Config.TraitRollSpeed) or 4, TRAIT.RemainingUnits)
+        TRAIT.Status = string.format("กำลังสุ่ม %s (%d ช่อง | x%d) — เหลือ %d ตัว...", dispName, ownedSlots, tonumber(Config.TraitRollSpeed) or 4, TRAIT.RemainingUnits)
 
         local ok, res = pcall(function()
             return Remotes.Get(ns, remName):Invoke(target.Id)
@@ -12701,10 +12745,29 @@ task.spawn(function()
         if ok and type(res) == "table" and res.Success then
             TRAIT.TotalRolls = TRAIT.TotalRolls + 1
             local newTrait = tostring(res.Trait or "-")
-            TRAIT.LastTrait = newTrait
+            if type(res.Rolls) == "table" and #res.Rolls > 1 then
+                local slotNames = {}
+                for _, rName in ipairs(res.Rolls) do
+                    table.insert(slotNames, tostring(rName))
+                end
+                TRAIT.LastTrait = table.concat(slotNames, " | ") .. " -> " .. newTrait
+            else
+                TRAIT.LastTrait = newTrait
+            end
             target.Trait = res.Trait
 
-            if type(res.Trait) == "string" and TOP3_TRAIT_SET[res.Trait] then
+            local hitBest = type(res.Trait) == "string" and TOP3_TRAIT_SET[res.Trait]
+            if not hitBest and type(res.Rolls) == "table" then
+                for _, rName in ipairs(res.Rolls) do
+                    if type(rName) == "string" and TOP3_TRAIT_SET[rName] then
+                        hitBest = true
+                        newTrait = rName
+                        break
+                    end
+                end
+            end
+
+            if hitBest then
                 TRAIT.TotalHits = TRAIT.TotalHits + 1
                 TRAIT.Status = string.format("ติด %s ให้ %s แล้ว! ข้ามไปตัวถัดไป...", newTrait, dispName)
                 if WindUI and WindUI.Notify then
@@ -12712,7 +12775,7 @@ task.spawn(function()
                         EnsureHighId()
                         WindUI:Notify({
                             Title = "สุ่ม Trait ติด 3 บัฟสุดท้าย!",
-                            Content = string.format("%s ได้ Trait: %s!", dispName, newTrait),
+                            Content = string.format("%s ได้ Trait: %s (%d ช่อง)!", dispName, newTrait, ownedSlots),
                             Duration = 5,
                         })
                     end)
@@ -12795,11 +12858,14 @@ task.spawn(function()
                 EnsureHighId()
                 local rerolls = GetTraitRerolls()
                 local cost = GetRollCost()
+                local ownedSlots, maxSlots = GetOwnedTraitSlots()
+                local slotTag = ownedSlots > 1 and string.format("%d/%d ช่อง (สุ่มหลายช่องอัตโนมัติ)", ownedSlots, maxSlots) or string.format("1/%d ช่อง", maxSlots)
                 if TraitStatusLabel and TraitStatusLabel.SetTitle then
-                    TraitStatusLabel:SetTitle("Auto Traits [" .. (Config.AutoRollTraits and ("ON x" .. tostring(Config.TraitRollSpeed or 4)) or "OFF") .. "] • " .. tostring(TRAIT.Status))
+                    TraitStatusLabel:SetTitle("Auto Traits [" .. (Config.AutoRollTraits and ("ON x" .. tostring(Config.TraitRollSpeed or 4) .. " • " .. ownedSlots .. " ช่อง") or "OFF") .. "] • " .. tostring(TRAIT.Status))
                     TraitStatusLabel:SetDesc(string.format(
-                        "เป้าหมาย (3 อันท้าย): %s\nความคืบหน้า: %d/%d ตัวติดแล้ว (เหลือ %d ตัว) | กำลังสุ่ม: %s (ล่าสุด: %s)\nTrait Rerolls: %d (ใช้ %d/รอบ) | สุ่มไปแล้ว: %d ครั้ง (ติดเป้า: %d ตัว)",
+                        "เป้าหมาย (3 อันท้าย): %s | ช่องสุ่ม: %s\nความคืบหน้า: %d/%d ตัวติดแล้ว (เหลือ %d ตัว) | กำลังสุ่ม: %s\nผลสุ่มล่าสุด: %s\nTrait Rerolls: %d (ใช้ %d/รอบ) | สุ่มไปแล้ว: %d ครั้ง (ติดเป้า: %d ตัว)",
                         table.concat(TOP3_TRAIT_NAMES, ", "),
+                        slotTag,
                         TRAIT.DoneUnits,
                         TRAIT.TotalUnits,
                         TRAIT.RemainingUnits,
@@ -12815,6 +12881,395 @@ task.spawn(function()
         end
 
         task.wait(Config.AutoRollTraits and GetRollDelay() or 1.0)
+    end
+end)
+
+-- ============================================================================
+-- AUTO SYRINGE (INJECT ALL UNITS + CHOOSE SYRINGE TYPE)
+-- ============================================================================
+task.spawn(function()
+    local mySyringeRunId = (getgenv()._AnimePackSyringeRunId or 0) + 1
+    getgenv()._AnimePackSyringeRunId = mySyringeRunId
+
+    local MutationConfig = nil
+    pcall(function()
+        local mod = ReplicatedStorage.Shared.Configs:FindFirstChild("MutationConfig")
+        if mod then MutationConfig = require(mod) end
+    end)
+
+    local setThreadIdentity = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    local function EnsureHighId()
+        if type(setThreadIdentity) == "function" then
+            pcall(setThreadIdentity, 8)
+        end
+    end
+
+    -- Build syringe list dynamically from ItemConfig (with safe fallbacks)
+    local SYRINGE_LIST = {}
+    local SYRINGE_BY_ID = {}
+    local SYRINGE_LABEL_TO_ID = {}
+    local SYRINGE_ID_TO_LABEL = {}
+
+    if ItemConfig and type(ItemConfig.Items) == "table" then
+        for _, item in ipairs(ItemConfig.Items) do
+            if type(item) == "table" and type(item.Id) == "string" and item.Syringe then
+                table.insert(SYRINGE_LIST, {
+                    Id = item.Id,
+                    DisplayName = item.DisplayName or item.Id,
+                    Mutation = tostring(item.Syringe),
+                    Rarity = item.Rarity or "",
+                })
+            end
+        end
+    end
+    if #SYRINGE_LIST == 0 then
+        SYRINGE_LIST = {
+            { Id = "DemonicSyringe", DisplayName = "Demonic Syringe", Mutation = "Demonic", Rarity = "Immortal" },
+            { Id = "PermafrostSyringe", DisplayName = "Permafrost Syringe", Mutation = "Permafrost", Rarity = "Divinity" },
+            { Id = "UniversalSyringe", DisplayName = "Universal Syringe", Mutation = "Universal", Rarity = "Divinity" },
+            { Id = "GalaxyDNA", DisplayName = "Galaxy DNA", Mutation = "Galaxy", Rarity = "Above All" },
+        }
+    end
+
+    local SYRINGE_LABELS = {}
+    for _, s in ipairs(SYRINGE_LIST) do
+        local label = string.format("%s (%s)", s.DisplayName, s.Mutation)
+        SYRINGE_BY_ID[s.Id] = s
+        SYRINGE_LABEL_TO_ID[label] = s.Id
+        SYRINGE_ID_TO_LABEL[s.Id] = label
+        table.insert(SYRINGE_LABELS, label)
+    end
+
+    -- Valid mutations for Universal Syringe (excludes NoUniversal mutations like Galaxy)
+    local UNIVERSAL_MUTATIONS = {}
+    if MutationConfig then
+        local mutTable = MutationConfig.Mutations or MutationConfig
+        for key, def in pairs(mutTable) do
+            if type(key) == "string" and type(def) == "table" and (def.DisplayName or def.Name) and not def.NoUniversal then
+                table.insert(UNIVERSAL_MUTATIONS, key)
+            end
+        end
+        table.sort(UNIVERSAL_MUTATIONS)
+    end
+    if #UNIVERSAL_MUTATIONS == 0 then
+        UNIVERSAL_MUTATIONS = { "Permafrost", "Demonic", "Transcendent", "Glitched", "Cursed", "Mystic", "Emerald", "Diamond", "Gold" }
+    end
+
+    local SYR = {
+        Status = "ปิดใช้งาน (Idle)",
+        Injecting = false,
+        TotalInjected = 0,
+        CurrentUnit = "-",
+        TotalUnits = 0,
+        DoneUnits = 0,
+        RemainingUnits = 0,
+        SkippedIds = {},
+    }
+
+    local function GetSelectedSyringeId()
+        local id = Config.SelectedSyringe or "DemonicSyringe"
+        if SYRINGE_BY_ID[id] then return id end
+        return SYRINGE_LIST[1].Id
+    end
+
+    local function GetTargetMutation(syringeId)
+        local def = SYRINGE_BY_ID[syringeId]
+        if not def then return nil end
+        if def.Mutation == "Universal" then
+            return Config.UniversalSyringeMutation or "Permafrost"
+        end
+        return def.Mutation
+    end
+
+    local function GetSyringeCount(syringeId)
+        if LocalPlayer then
+            local attr = LocalPlayer:GetAttribute(syringeId .. "Count")
+            if attr ~= nil then
+                return math.max(0, math.floor(tonumber(attr) or 0))
+            end
+        end
+        if PlayerData and type(PlayerData.Get) == "function" then
+            local ok, inv = pcall(PlayerData.Get, "Inventory")
+            if ok and type(inv) == "table" and type(inv.Items) == "table" then
+                return math.max(0, math.floor(tonumber(inv.Items[syringeId]) or 0))
+            end
+        end
+        return 0
+    end
+
+    local function UnitHasMutation(rec, mutName)
+        if type(rec) ~= "table" or type(mutName) ~= "string" then return false end
+        return rec.Mutation == mutName or rec.Mutation2 == mutName
+    end
+
+    local function GetAllUnitsForSyringe()
+        local units = {}
+        if not PlayerData or type(PlayerData.Get) ~= "function" or not PacksConfig or not CharacterConfig then
+            return units
+        end
+        local ok, inv = pcall(PlayerData.Get, "Inventory")
+        local packs = ok and type(inv) == "table" and inv.Packs or nil
+        if type(packs) ~= "table" then return units end
+
+        local buckets = Config.SyringeIncludePlaced ~= false and { "Backpack", "Placed" } or { "Backpack" }
+        local seenId = {}
+        for _, bucket in ipairs(buckets) do
+            local arr = packs[bucket]
+            if type(arr) == "table" then
+                for _, rec in pairs(arr) do
+                    if type(rec) == "table"
+                        and type(rec.Id) == "string"
+                        and not seenId[rec.Id]
+                        and PacksConfig.IsCharacter(rec)
+                        and rec.OpeningCommittedAt == nil
+                        and type(rec.CharacterName) == "string"
+                        and CharacterConfig.Get(rec.CharacterName) then
+                        seenId[rec.Id] = true
+                        table.insert(units, rec)
+                    end
+                end
+            end
+        end
+
+        local incomeCache = {}
+        for _, rec in ipairs(units) do
+            local okInc, inc = pcall(CharacterConfig.Income, rec)
+            incomeCache[rec] = (okInc and tonumber(inc)) or 0
+        end
+        table.sort(units, function(a, b)
+            return (incomeCache[a] or 0) > (incomeCache[b] or 0)
+        end)
+
+        return units
+    end
+
+    local function ScanUnitsForSyringe()
+        local syringeId = GetSelectedSyringeId()
+        local targetMut = GetTargetMutation(syringeId)
+        local allUnits = GetAllUnitsForSyringe()
+        local total = #allUnits
+        local done = 0
+        local nextTarget = nil
+
+        for _, rec in ipairs(allUnits) do
+            local skipKey = syringeId .. ":" .. tostring(targetMut) .. ":" .. rec.Id
+            if UnitHasMutation(rec, targetMut) or SYR.SkippedIds[skipKey] then
+                done = done + 1
+            elseif not nextTarget then
+                nextTarget = rec
+            end
+        end
+
+        SYR.TotalUnits = total
+        SYR.DoneUnits = done
+        SYR.RemainingUnits = total - done
+        return nextTarget, syringeId, targetMut
+    end
+
+    local function InjectOneStep()
+        if SYR.Injecting then return false, "กำลังฉีดอยู่..." end
+        if not Remotes then
+            SYR.Status = "Remotes ไม่พร้อม"
+            return false, SYR.Status
+        end
+
+        local target, syringeId, targetMut = ScanUnitsForSyringe()
+        local def = SYRINGE_BY_ID[syringeId]
+        local syrName = (def and def.DisplayName) or syringeId
+
+        if not target then
+            SYR.CurrentUnit = "-"
+            if SYR.TotalUnits == 0 then
+                SYR.Status = "ไม่พบตัวละครในกระเป๋า"
+            else
+                SYR.Status = string.format("ฉีดครบทุกตัวแล้ว! (%d/%d ตัวเป็น %s แล้ว)", SYR.DoneUnits, SYR.TotalUnits, tostring(targetMut))
+            end
+            return false, SYR.Status
+        end
+
+        local count = GetSyringeCount(syringeId)
+        local dispName = (CharacterConfig and type(CharacterConfig.GetDisplayName) == "function" and CharacterConfig.GetDisplayName(target.CharacterName)) or target.CharacterName
+        SYR.CurrentUnit = dispName
+
+        if count <= 0 then
+            SYR.Status = string.format("ไม่มี %s เหลืออยู่ (รอเข็มเพิ่ม...)", syrName)
+            return false, SYR.Status
+        end
+
+        local payload = {
+            Id = syringeId,
+            Target = target.Id,
+        }
+        if def and def.Mutation == "Universal" then
+            payload.Mutation = targetMut
+        end
+
+        SYR.Injecting = true
+        SYR.Status = string.format("กำลังฉีด %s ให้ %s (%s)...", syrName, dispName, tostring(targetMut))
+
+        local ok, res = pcall(function()
+            return Remotes.Get("Items", "UseSyringe"):Invoke(payload)
+        end)
+
+        SYR.Injecting = false
+
+        local skipKey = syringeId .. ":" .. tostring(targetMut) .. ":" .. target.Id
+        if ok and type(res) == "table" and res.Success then
+            SYR.TotalInjected = SYR.TotalInjected + 1
+            target.Mutation = targetMut
+            SYR.SkippedIds[skipKey] = true
+            SYR.Status = string.format("ฉีด %s ให้ %s สำเร็จ!", tostring(targetMut), dispName)
+            return true, SYR.Status
+        end
+
+        local reason = (ok and type(res) == "table" and tostring(res.Reason)) or "Failed"
+        if reason == "Already" or reason == "NotUnit" or reason == "Missing" then
+            SYR.SkippedIds[skipKey] = true
+            SYR.Status = string.format("ข้าม %s (%s)", dispName, reason)
+        elseif reason == "None" then
+            SYR.Status = string.format("ไม่มี %s เหลืออยู่", syrName)
+        elseif reason == "Busy" then
+            SYR.Status = "เซิร์ฟเวอร์กำลังประมวลผล รอสักครู่..."
+            task.wait(0.4)
+        else
+            SYR.Status = string.format("ฉีด %s ไม่สำเร็จ (%s)", dispName, reason)
+            task.wait(0.4)
+        end
+        return false, SYR.Status
+    end
+
+    local SyringeTab = Window:Tab({
+        Title = "Auto Syringe",
+        Desc = "ใช้เข็มฉีดยาฉีดทุกตัวอัตโนมัติ (เลือกชนิดเข็มได้)",
+        Icon = "solar:test-tube-bold",
+        IconColor = Color3.fromHex("#10B981"),
+        IconShape = "Square",
+        Border = true,
+    })
+
+    local SyringeStatusLabel = SyringeTab:Paragraph({
+        Title = "Auto Syringe: ปิดใช้งาน (Idle)",
+        Desc = "กำลังโหลดข้อมูลเข็มฉีดยา...",
+    })
+
+    SyringeTab:Section({ Title = "Auto Syringe (ฉีดเข็มทุกตัว)", Icon = "solar:test-tube-bold" })
+
+    SyringeTab:Toggle({
+        Title = "Auto ฉีดเข็มทุกตัว (Auto Inject All Units)",
+        Desc = "ฉีดเข็มที่เลือกให้ตัวละครทุกตัว (เรียงจากตัวแรงสุด ข้ามตัวที่ติดบัฟนั้นอยู่แล้วอัตโนมัติ)",
+        Value = Config.AutoUseSyringe == true,
+        Callback = function(v)
+            Config.AutoUseSyringe = v
+            SaveConfig()
+            SYR.Status = v and "เปิดใช้งาน — กำลังสแกนตัวละคร..." or "ปิดใช้งาน (Idle)"
+        end,
+    })
+
+    SyringeTab:Dropdown({
+        Title = "เลือกเข็มฉีดยาที่ต้องการใช้ (Select Syringe)",
+        Desc = "เลือกชนิดเข็มที่ต้องการใช้ฉีด (Demonic / Permafrost / Universal / Galaxy DNA)",
+        Multi = false,
+        Values = SYRINGE_LABELS,
+        Value = SYRINGE_ID_TO_LABEL[GetSelectedSyringeId()] or SYRINGE_LABELS[1],
+        Callback = function(selected)
+            local id = SYRINGE_LABEL_TO_ID[selected]
+            if id then
+                Config.SelectedSyringe = id
+                table.clear(SYR.SkippedIds)
+                SaveConfig()
+            end
+        end,
+    })
+
+    SyringeTab:Dropdown({
+        Title = "Mutation สำหรับ Universal Syringe",
+        Desc = "ใช้เมื่อเลือกเข็ม Universal Syringe เท่านั้น (เลือก Mutation ที่ต้องการฉีด)",
+        Multi = false,
+        Values = UNIVERSAL_MUTATIONS,
+        Value = Config.UniversalSyringeMutation or "Permafrost",
+        Callback = function(selected)
+            if type(selected) == "string" and selected ~= "" then
+                Config.UniversalSyringeMutation = selected
+                table.clear(SYR.SkippedIds)
+                SaveConfig()
+            end
+        end,
+    })
+
+    SyringeTab:Toggle({
+        Title = "รวมตัวที่วางบนฐานด้วย (Include Placed Units)",
+        Desc = "เปิด = ฉีดทั้งในกระเป๋าและที่วางบนฐาน | ปิด = ฉีดเฉพาะในกระเป๋า (Backpack)",
+        Value = Config.SyringeIncludePlaced ~= false,
+        Callback = function(v)
+            Config.SyringeIncludePlaced = v
+            SaveConfig()
+        end,
+    })
+
+    SyringeTab:Button({
+        Title = "ฉีดให้ครบทุกตัวเดี๋ยวนี้ (Inject All Now)",
+        Desc = "สั่งฉีดเข็มที่เลือกให้ทุกตัวที่ยังไม่มี Mutation นี้ทันทีจนกว่าจะครบหรือเข็มหมด",
+        Callback = function()
+            task.spawn(function()
+                local injectedNow = 0
+                for _ = 1, 500 do
+                    local ok, msg = InjectOneStep()
+                    if ok then
+                        injectedNow = injectedNow + 1
+                        task.wait(0.25)
+                    else
+                        if WindUI and WindUI.Notify then
+                            pcall(function()
+                                EnsureHighId()
+                                WindUI:Notify({
+                                    Title = "Auto Syringe",
+                                    Content = string.format("ฉีดเสร็จแล้ว %d ตัว • %s", injectedNow, tostring(msg)),
+                                    Duration = 4,
+                                })
+                            end)
+                        end
+                        break
+                    end
+                end
+            end)
+        end,
+    })
+
+    local lastUiAt = 0
+    while getgenv()._AnimePackSyringeRunId == mySyringeRunId do
+        if Config.AutoUseSyringe then
+            pcall(InjectOneStep)
+        else
+            pcall(ScanUnitsForSyringe)
+        end
+
+        if os.clock() - lastUiAt >= 0.5 then
+            lastUiAt = os.clock()
+            pcall(function()
+                EnsureHighId()
+                local syrId = GetSelectedSyringeId()
+                local def = SYRINGE_BY_ID[syrId]
+                local syrName = (def and def.DisplayName) or syrId
+                local targetMut = GetTargetMutation(syrId)
+                local syrCount = GetSyringeCount(syrId)
+                if SyringeStatusLabel and SyringeStatusLabel.SetTitle then
+                    SyringeStatusLabel:SetTitle("Auto Syringe [" .. (Config.AutoUseSyringe and "ON" or "OFF") .. "] • " .. tostring(SYR.Status))
+                    SyringeStatusLabel:SetDesc(string.format(
+                        "เข็มที่เลือก: %s (เหลือ %d อัน) -> Mutation: %s\nความคืบหน้า: %d/%d ตัวติดแล้ว (เหลือ %d ตัว) | กำลังฉีด: %s | ฉีดไปแล้ว: %d ตัว",
+                        syrName,
+                        syrCount,
+                        tostring(targetMut),
+                        SYR.DoneUnits,
+                        SYR.TotalUnits,
+                        SYR.RemainingUnits,
+                        tostring(SYR.CurrentUnit),
+                        SYR.TotalInjected
+                    ))
+                end
+            end)
+        end
+
+        task.wait(Config.AutoUseSyringe and 0.3 or 1.0)
     end
 end)
 
